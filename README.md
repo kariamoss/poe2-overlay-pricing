@@ -83,6 +83,7 @@ L'application reste discrètement accessible dans la zone de notification Window
 * **Tolérance par défaut** : choisissez la marge appliquée automatiquement à l'ouverture (`Exact 0%`, `-5%`, `-10%` ou `-15%`).
 * **Filtre de devise** : affiche toutes les devises par défaut, avec possibilité de restreindre à `Ex/Div`, `Ex` ou `Div`.
 * **Poids de méta** : mis à jour automatiquement toutes les 24 h en arrière-plan pour suivre la méta de la ligue en cours (possibilité aussi de forcer la mise à jour ou d'importer un fichier personnalisé).
+* **Alerte de mise à jour** : vérification silencieuse toutes les 24 h des nouvelles versions sur GitHub Releases (badge discret `↑ vX.Y.Z` en pied de page et lien de téléchargement dans `⚙ Réglages`, plus lien *Revoir le guide rapide*).
 * **Session Path of Exile (`POESESSID`, optionnel)** : renseigner votre cookie de session vous fait bénéficier des quotas de requêtes authentifiés (plus confortables si vous enchaînez beaucoup de price-checks).
 
 <details>

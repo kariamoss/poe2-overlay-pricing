@@ -25,6 +25,7 @@ pub struct OverlayState {
     pub last_poe_hwnd: Mutex<Option<isize>>,
     pub is_capturing: AtomicBool,
     pub is_pinned: AtomicBool,
+    pub is_onboarding: AtomicBool,
     pub suppress_next_focus_refocus: AtomicBool,
 }
 
@@ -35,6 +36,7 @@ impl Default for OverlayState {
             last_poe_hwnd: Mutex::new(None),
             is_capturing: AtomicBool::new(false),
             is_pinned: AtomicBool::new(false),
+            is_onboarding: AtomicBool::new(false),
             suppress_next_focus_refocus: AtomicBool::new(false),
         }
     }
@@ -122,6 +124,9 @@ fn hide_overlay_internal(app: &AppHandle, explicit_hwnd: Option<isize>, allow_re
 }
 
 fn trigger_tray_clipboard_test(app: &AppHandle) {
+    app.state::<OverlayState>()
+        .is_onboarding
+        .store(false, Ordering::SeqCst);
     let (cursor_x, cursor_y) = win32::get_cursor_pos();
     let elevation = win32::check_elevation_mismatch();
     let capture = match win32::read_clipboard_text() {
@@ -193,6 +198,50 @@ fn write_clipboard_text(text: String) -> Result<(), String> {
 #[tauri::command]
 fn set_pinned(state: State<'_, OverlayState>, pinned: bool) {
     state.is_pinned.store(pinned, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn set_onboarding_active(state: State<'_, OverlayState>, active: bool) {
+    state.is_onboarding.store(active, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn show_onboarding_centered(app: AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+
+    let state = app.state::<OverlayState>();
+    state.is_onboarding.store(true, Ordering::SeqCst);
+    if let Ok(mut guard) = state.last_shown_at.lock() {
+        *guard = Some(Instant::now());
+    }
+
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let (overlay_w, overlay_h) = match window.outer_size() {
+        Ok(size) if size.width > 0 && size.height > 0 => (size.width as i32, size.height as i32),
+        _ => (
+            (DEFAULT_OVERLAY_WIDTH as f64 * scale).round() as i32,
+            (DEFAULT_OVERLAY_HEIGHT as f64 * scale).round() as i32,
+        ),
+    };
+
+    let (cursor_x, cursor_y) = win32::get_cursor_pos();
+    let monitor_rect = win32::get_monitor_work_area(cursor_x, cursor_y);
+    let (x, y) = win32::compute_centered_position(overlay_w, overlay_h, monitor_rect);
+
+    let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+#[tauri::command]
+fn hide_to_tray(app: AppHandle) {
+    app.state::<OverlayState>()
+        .is_onboarding
+        .store(false, Ordering::SeqCst);
+    hide_overlay_internal(&app, None, false);
 }
 
 #[tauri::command]
@@ -376,6 +425,11 @@ pub fn run() {
                             let capture = win32::capture_item_text();
                             let elevation = win32::check_elevation_mismatch();
 
+                            app_handle
+                                .state::<OverlayState>()
+                                .is_onboarding
+                                .store(false, Ordering::SeqCst);
+
                             show_overlay_near(
                                 &app_handle,
                                 capture.cursor_x,
@@ -412,6 +466,9 @@ pub fn run() {
             read_clipboard_text,
             write_clipboard_text,
             set_pinned,
+            set_onboarding_active,
+            show_onboarding_centered,
+            hide_to_tray,
             resize_overlay_height,
             hide_and_refocus_game,
             suppress_refocus_once,
@@ -431,8 +488,10 @@ pub fn run() {
                         .and_then(|guard| guard.map(|instant| instant.elapsed().as_millis()));
 
                     let is_pinned = state.is_pinned.load(Ordering::SeqCst);
-                    if !win32::should_hide_on_focus_loss_with_pin(
+                    let is_onboarding = state.is_onboarding.load(Ordering::SeqCst);
+                    if !win32::should_hide_on_focus_loss_with_modes(
                         is_pinned,
+                        is_onboarding,
                         elapsed_ms,
                         FOCUS_LOSS_GUARD_MS,
                     ) {

@@ -14,10 +14,15 @@ import { BUNDLED_META_WEIGHTS } from './services/meta-weights-bundle.js';
 import {
   checkElevationMismatch,
   copyTextToClipboard,
+  getOverlayVersion,
   hideAndRefocusGame,
+  hideToTray,
+  openExternalReleaseUrl,
   openExternalTradeUrl,
   resizeOverlayHeight,
+  setOnboardingActive,
   setPinned,
+  showOnboardingCentered,
   type ElevationStatus,
   type ItemCapturedEvent,
 } from './adapters/tauri-win32.js';
@@ -27,12 +32,14 @@ import { HeaderBar } from './components/HeaderBar.js';
 import { ItemFilterCard } from './components/ItemFilterCard.js';
 import { ListingInspector } from './components/ListingInspector.js';
 import { MarketListings } from './components/MarketListings.js';
+import { OnboardingCard } from './components/OnboardingCard.js';
 import { SettingsDrawer } from './components/SettingsDrawer.js';
 import {
   pricecheckService,
   type PricecheckOutcome,
   type RateLimitSnapshot,
 } from './services/pricecheck-service.js';
+import type { ReleaseCheckResult } from './services/update-checker.js';
 import { DEFAULT_USER_SETTINGS, type UserSettings } from './services/user-settings.js';
 import {
   applySelectionPreset,
@@ -100,6 +107,9 @@ export function App() {
   const [isPinned, setIsPinned] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [converterOpen, setConverterOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [appVersion, setAppVersion] = useState('1.0.2');
+  const [releaseInfo, setReleaseInfo] = useState<ReleaseCheckResult | null>(null);
 
   const [isPricing, setIsPricing] = useState(false);
   const [outcome, setOutcome] = useState<PricecheckOutcome | null>(null);
@@ -131,6 +141,9 @@ export function App() {
   const requestIdRef = useRef(0);
   const historyIndexRef = useRef(historyIndex);
   historyIndexRef.current = historyIndex;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const initialOnboardingCheckedRef = useRef(false);
 
   const shellRef = useRef<HTMLDivElement | null>(null);
   const headerWrapRef = useRef<HTMLDivElement | null>(null);
@@ -212,9 +225,29 @@ export function App() {
       setStatus(snapshot.settings.defaultStatus);
       setIndexed(snapshot.settings.defaultIndexed);
       setActiveFuzzyPct(snapshot.settings.defaultFuzzyPct);
+
+      if (!forceRefresh && !initialOnboardingCheckedRef.current) {
+        initialOnboardingCheckedRef.current = true;
+        if (!snapshot.settings.hasCompletedOnboarding) {
+          setOnboardingOpen(true);
+          requestAnimationFrame(() => {
+            void showOnboardingCentered();
+          });
+        }
+      }
     } catch (err) {
       const formatted = formatErrorMessage(err);
       setCacheState({ status: 'error', message: formatted.detail });
+
+      if (!forceRefresh && !initialOnboardingCheckedRef.current) {
+        initialOnboardingCheckedRef.current = true;
+        if (!pricecheckService.getSettings().hasCompletedOnboarding) {
+          setOnboardingOpen(true);
+          requestAnimationFrame(() => {
+            void showOnboardingCentered();
+          });
+        }
+      }
     }
   }, []);
 
@@ -397,6 +430,8 @@ export function App() {
 
       requestIdRef.current += 1;
       setIsPricing(false);
+      setOnboardingOpen(false);
+      void setOnboardingActive(false);
 
       if (outcome) {
         setHistory((prev) =>
@@ -444,7 +479,38 @@ export function App() {
   }, []);
 
   const handleClose = useCallback(() => {
+    if (onboardingOpen) {
+      setOnboardingOpen(false);
+      void setOnboardingActive(false);
+      if (!outcome) {
+        void hideToTray();
+      }
+      return;
+    }
     void hideAndRefocusGame(lastPoeHwndRef.current);
+  }, [onboardingOpen, outcome]);
+
+  const handleCompleteOnboarding = useCallback(() => {
+    setOnboardingOpen(false);
+    void setOnboardingActive(false);
+    void hideToTray();
+    void pricecheckService.markOnboardingCompleted().then((saved) => {
+      setSettings(saved);
+    });
+  }, []);
+
+  const handleReopenOnboarding = useCallback(() => {
+    setSettingsOpen(false);
+    setConverterOpen(false);
+    setInspectedGroupKey(null);
+    setOnboardingOpen(true);
+    requestAnimationFrame(() => {
+      void showOnboardingCentered();
+    });
+  }, []);
+
+  const handleOpenReleaseUrl = useCallback((url: string) => {
+    void openExternalReleaseUrl(url);
   }, []);
 
   const handleHeaderMouseDown = useCallback((event: MouseEvent<HTMLElement>) => {
@@ -556,6 +622,7 @@ export function App() {
     async (next: UserSettings) => {
       const prevWeights = activeMetaWeights;
       const prevPriceOption = settings.defaultPriceOption;
+      const prevRemoteUrl = settings.remoteMetaWeightsUrl;
       const res = await pricecheckService.updateSettings(next);
       const nextWeights = pricecheckService.getActiveMetaWeights();
       setSettings(res.settings);
@@ -563,6 +630,19 @@ export function App() {
       if (res.snapshot) {
         setCacheState({ status: 'ready', snapshot: res.snapshot });
         setRateLimit(res.snapshot.rateLimit);
+      }
+
+      if (res.settings.remoteMetaWeightsUrl !== prevRemoteUrl) {
+        void pricecheckService
+          .checkForUpdates(appVersion)
+          .then((upd) => {
+            if (upd) {
+              setReleaseInfo(upd);
+            }
+          })
+          .catch(() => {
+            // Silent update check
+          });
       }
 
       if (res.settings.defaultPriceOption !== prevPriceOption) {
@@ -602,7 +682,14 @@ export function App() {
         );
       }
     },
-    [activeMetaWeights, historyIndex, outcome, settings.defaultPriceOption],
+    [
+      activeMetaWeights,
+      appVersion,
+      historyIndex,
+      outcome,
+      settings.defaultPriceOption,
+      settings.remoteMetaWeightsUrl,
+    ],
   );
 
   // Subscribe to background or manual remote MetaWeights updates
@@ -706,9 +793,17 @@ export function App() {
       cancelAnimationFrame(rafId);
       observer.disconnect();
     };
-  }, [settings.uiScale, settingsOpen, inspectedGroup, outcome, isPricing, errorBanner]);
+  }, [
+    settings.uiScale,
+    settingsOpen,
+    inspectedGroup,
+    onboardingOpen,
+    outcome,
+    isPricing,
+    errorBanner,
+  ]);
 
-  // Boot: background cache load + UAC check
+  // Boot: background cache load, UAC check, app version & silent GitHub Releases check
   useEffect(() => {
     void runSync(false);
     void checkElevationMismatch()
@@ -716,6 +811,19 @@ export function App() {
       .catch(() => {
         // Ignore outside Tauri runtime
       });
+    void getOverlayVersion().then((ver) => {
+      setAppVersion(ver);
+      void pricecheckService
+        .checkForUpdates(ver)
+        .then((res) => {
+          if (res) {
+            setReleaseInfo(res);
+          }
+        })
+        .catch(() => {
+          // Silent background update check
+        });
+    });
   }, [runSync]);
 
   // Global keyboard shortcuts: Esc closes converter popover first (or overlay); Enter reruns search if dirty; Left/Right pages inspector
@@ -785,6 +893,14 @@ export function App() {
           const payload = event.payload;
           setElevation(payload.elevation);
           lastPoeHwndRef.current = payload.capture.poeHwnd;
+
+          setOnboardingOpen(false);
+          void setOnboardingActive(false);
+          if (!settingsRef.current.hasCompletedOnboarding) {
+            void pricecheckService.markOnboardingCompleted().then((saved) => {
+              setSettings(saved);
+            });
+          }
 
           if (!payload.capture.ok || !payload.capture.rawText.trim()) {
             setConverterOpen(false);
@@ -884,14 +1000,21 @@ export function App() {
               </div>
             )}
 
-            {isPricing && !outcome && (
+            {onboardingOpen && (
+              <OnboardingCard
+                appVersion={appVersion}
+                onComplete={handleCompleteOnboarding}
+              />
+            )}
+
+            {!onboardingOpen && isPricing && !outcome && (
               <div className="loading-panel">
                 <span className="loading-spinner" />
                 <span>Analyse et interrogation de Trade2…</span>
               </div>
             )}
 
-            {!isPricing && !outcome && !errorBanner && (
+            {!onboardingOpen && !isPricing && !outcome && !errorBanner && (
               <div className="empty-state">
                 <p className="empty-state-primary">
                   Survolez un objet en jeu et appuyez sur <kbd>Alt+E</kbd>.
@@ -902,7 +1025,7 @@ export function App() {
               </div>
             )}
 
-            {outcome && (
+            {!onboardingOpen && outcome && (
               <div className={`outcome-stack ${isPricing ? 'outcome-updating' : ''}`}>
                 <EstimateBanner
                   {...(outcome.estimate ? { estimate: outcome.estimate } : {})}
@@ -975,7 +1098,11 @@ export function App() {
               activeLeague={activeLeague}
               leagues={availableLeagues}
               activeMetaWeights={activeMetaWeights}
+              appVersion={appVersion}
+              releaseInfo={releaseInfo}
               onRefreshRemoteWeights={(url) => pricecheckService.refreshRemoteMetaWeights(url)}
+              onOpenReleaseUrl={handleOpenReleaseUrl}
+              onReopenOnboarding={handleReopenOnboarding}
               onSave={handleSaveSettings}
               onClose={() => setSettingsOpen(false)}
             />
@@ -999,9 +1126,11 @@ export function App() {
             {...(activeStaticData ? { staticData: activeStaticData } : {})}
             rateLimit={rateLimit}
             converterOpen={converterOpen && cacheState.status === 'ready'}
+            releaseInfo={releaseInfo}
             onToggleConverter={() => setConverterOpen((prev) => !prev)}
             onCloseConverter={() => setConverterOpen(false)}
             onCopyValue={handleCopyPrice}
+            onOpenReleaseUrl={handleOpenReleaseUrl}
             onSync={() => void runSync(true)}
           />
         </div>

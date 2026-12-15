@@ -98,6 +98,38 @@ pub fn should_hide_on_focus_loss_with_pin(
     should_hide_on_focus_loss(last_shown_elapsed_ms, guard_ms)
 }
 
+/// Pure helper checking whether the overlay should hide on focus loss,
+/// taking both Pin mode and first-run Onboarding mode into account.
+pub fn should_hide_on_focus_loss_with_modes(
+    is_pinned: bool,
+    is_onboarding: bool,
+    last_shown_elapsed_ms: Option<u128>,
+    guard_ms: u128,
+) -> bool {
+    if is_pinned || is_onboarding {
+        return false;
+    }
+    should_hide_on_focus_loss(last_shown_elapsed_ms, guard_ms)
+}
+
+/// Computes a centered physical screen position `(x, y)` inside `monitor_rect`
+/// for displaying the initial onboarding card cleanly.
+pub fn compute_centered_position(
+    overlay_w: i32,
+    overlay_h: i32,
+    monitor_rect: Option<WindowRect>,
+) -> (i32, i32) {
+    let bounds = monitor_rect.unwrap_or(WindowRect {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    });
+    let x = bounds.left + ((bounds.width() - overlay_w) / 2).max(0);
+    let y = bounds.top + ((bounds.height() - overlay_h) / 2).max(0);
+    (x, y)
+}
+
 /// Computes a clamped physical screen position `(x, y)` for the overlay near the cursor,
 /// staying inside the visible game/monitor bounds with a small margin.
 pub fn compute_overlay_position(
@@ -1086,5 +1118,34 @@ mod tests {
             500
         ));
         assert!(!should_trigger_alt_e(false, true, None, 500, 500));
+    }
+
+    #[test]
+    fn onboarding_mode_disables_focus_loss_hiding() {
+        assert!(!should_hide_on_focus_loss_with_modes(
+            false,
+            true,
+            Some(5_000),
+            150
+        ));
+        assert!(should_hide_on_focus_loss_with_modes(
+            false,
+            false,
+            Some(5_000),
+            150
+        ));
+    }
+
+    #[test]
+    fn centers_onboarding_window_inside_monitor_bounds() {
+        let monitor = WindowRect {
+            left: 1920,
+            top: 0,
+            right: 3840,
+            bottom: 1040,
+        };
+        let (x, y) = compute_centered_position(520, 360, Some(monitor));
+        assert_eq!(x, 1920 + (1920 - 520) / 2);
+        assert_eq!(y, (1040 - 360) / 2);
     }
 }

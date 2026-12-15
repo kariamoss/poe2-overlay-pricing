@@ -38,6 +38,8 @@ export interface UserSettings {
   customMetaWeightsLabel?: string;
   /** Optional remote URL for meta-weights.json (e.g. GitHub Raw or Gist, empty by default) */
   remoteMetaWeightsUrl?: string;
+  /** Whether the user has completed or bypassed the initial onboarding check */
+  hasCompletedOnboarding: boolean;
 }
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
@@ -48,6 +50,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   uiScale: 1,
   fontStyle: 'poe2',
   remoteMetaWeightsUrl: DEFAULT_REMOTE_META_WEIGHTS_URL,
+  hasCompletedOnboarding: false,
 };
 
 const VALID_PRICE_OPTIONS = new Set<TradePriceOption>([
@@ -181,6 +184,11 @@ export function sanitizeUserSettings(raw: unknown): UserSettings {
       ? (obj['fontStyle'] as FontStylePreset)
       : DEFAULT_USER_SETTINGS.fontStyle;
 
+  const hasCompletedOnboarding =
+    typeof obj['hasCompletedOnboarding'] === 'boolean'
+      ? obj['hasCompletedOnboarding']
+      : DEFAULT_USER_SETTINGS.hasCompletedOnboarding;
+
   const settings: UserSettings = {
     defaultPriceOption,
     defaultStatus,
@@ -188,6 +196,7 @@ export function sanitizeUserSettings(raw: unknown): UserSettings {
     defaultFuzzyPct,
     uiScale,
     fontStyle,
+    hasCompletedOnboarding,
   };
 
   if (typeof obj['league'] === 'string' && obj['league'].trim().length > 0) {

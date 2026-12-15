@@ -1,3 +1,4 @@
+import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 
@@ -64,6 +65,38 @@ export async function setPinned(pinned: boolean): Promise<void> {
   }
 }
 
+export async function setOnboardingActive(active: boolean): Promise<void> {
+  try {
+    await invoke<void>('set_onboarding_active', { active });
+  } catch {
+    // Ignore outside Tauri runtime
+  }
+}
+
+export async function showOnboardingCentered(): Promise<void> {
+  try {
+    await invoke<void>('show_onboarding_centered');
+  } catch {
+    // Ignore outside Tauri runtime
+  }
+}
+
+export async function hideToTray(): Promise<void> {
+  try {
+    await invoke<void>('hide_to_tray');
+  } catch {
+    // Ignore outside Tauri runtime
+  }
+}
+
+export async function getOverlayVersion(): Promise<string> {
+  try {
+    return await getVersion();
+  } catch {
+    return '1.0.2';
+  }
+}
+
 export async function resizeOverlayHeight(height: number, width?: number): Promise<void> {
   try {
     await invoke<void>('resize_overlay_height', {
@@ -83,5 +116,14 @@ export async function hideAndRefocusGame(hwnd?: number | null): Promise<void> {
 
 export async function openExternalTradeUrl(url: string): Promise<void> {
   await invoke<void>('suppress_refocus_once');
+  await openUrl(url);
+}
+
+export async function openExternalReleaseUrl(url: string): Promise<void> {
+  try {
+    await invoke<void>('suppress_refocus_once');
+  } catch {
+    // Ignore outside Tauri runtime
+  }
   await openUrl(url);
 }

@@ -34,6 +34,10 @@ import { TauriCacheStorage } from '../adapters/tauri-cache.js';
 import { TauriHttpTransport } from '../adapters/tauri-http.js';
 import { BUNDLED_META_WEIGHTS } from './meta-weights-bundle.js';
 import {
+  checkLatestGithubRelease,
+  type ReleaseCheckResult,
+} from './update-checker.js';
+import {
   DEFAULT_USER_SETTINGS,
   loadUserSettings,
   saveUserSettings,
@@ -493,6 +497,31 @@ export class OverlayPricecheckService {
     }
 
     return { settings: saved };
+  }
+
+  async markOnboardingCompleted(): Promise<UserSettings> {
+    await this.ensureSettingsLoaded();
+    if (this.settings.hasCompletedOnboarding) {
+      return this.settings;
+    }
+    const saved = await saveUserSettings(this.cache, {
+      ...this.settings,
+      hasCompletedOnboarding: true,
+    });
+    this.settings = saved;
+    return saved;
+  }
+
+  async checkForUpdates(currentVersion: string): Promise<ReleaseCheckResult | null> {
+    await this.ensureSettingsLoaded();
+    return checkLatestGithubRelease({
+      currentVersion,
+      ...(this.settings.remoteMetaWeightsUrl !== undefined
+        ? { configuredMetaUrl: this.settings.remoteMetaWeightsUrl }
+        : {}),
+      transport: this.transport,
+      cache: this.cache,
+    });
   }
 
   rerankItem(item: ParsedItem): ItemRankingResult {

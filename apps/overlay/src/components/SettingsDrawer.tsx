@@ -7,6 +7,7 @@ import {
   type TradeSearchStatus,
 } from '@poe2-pricecheck/core';
 import { BUNDLED_META_WEIGHTS } from '../services/meta-weights-bundle.js';
+import type { ReleaseCheckResult } from '../services/update-checker.js';
 import {
   parseMetaWeightsJson,
   type FontStylePreset,
@@ -14,16 +15,20 @@ import {
   type UiScalePreset,
   type UserSettings,
 } from '../services/user-settings.js';
-import { CloseIcon, RefreshIcon, UploadIcon } from './Icons.js';
+import { CloseIcon, ExternalLinkIcon, RefreshIcon, UploadIcon } from './Icons.js';
 
 interface SettingsDrawerProps {
   settings: UserSettings;
   activeLeague: string;
   leagues: TradeLeague[];
   activeMetaWeights: MetaWeights;
+  appVersion: string;
+  releaseInfo?: ReleaseCheckResult | null | undefined;
   onRefreshRemoteWeights: (
     url: string,
   ) => Promise<{ ok: true; weights: MetaWeights } | { ok: false; error: string }>;
+  onOpenReleaseUrl: (url: string) => void;
+  onReopenOnboarding: () => void;
   onSave: (next: UserSettings) => Promise<void>;
   onClose: () => void;
 }
@@ -47,7 +52,11 @@ export function SettingsDrawer({
   activeLeague,
   leagues,
   activeMetaWeights,
+  appVersion,
+  releaseInfo,
   onRefreshRemoteWeights,
+  onOpenReleaseUrl,
+  onReopenOnboarding,
   onSave,
   onClose,
 }: SettingsDrawerProps) {
@@ -141,6 +150,7 @@ export function SettingsDrawer({
         defaultFuzzyPct,
         uiScale,
         fontStyle,
+        hasCompletedOnboarding: settings.hasCompletedOnboarding,
       };
       if (league.trim()) {
         next.league = league.trim();
@@ -426,6 +436,36 @@ export function SettingsDrawer({
                 {weightsFeedback.message}
               </div>
             )}
+          </div>
+
+          <div className="settings-about-row">
+            <div className="settings-version-status">
+              {releaseInfo?.hasUpdate && releaseInfo.latestVersion && releaseInfo.htmlUrl ? (
+                <>
+                  <span className="settings-update-text">
+                    Mise à jour <strong>v{releaseInfo.latestVersion}</strong> disponible
+                  </span>
+                  <button
+                    type="button"
+                    className="mini-btn settings-download-btn"
+                    onClick={() => onOpenReleaseUrl(releaseInfo.htmlUrl!)}
+                  >
+                    <ExternalLinkIcon size={12} />
+                    <span>Télécharger</span>
+                  </button>
+                </>
+              ) : (
+                <span className="settings-uptodate-text">À jour (v{appVersion})</span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              className="settings-guide-link"
+              onClick={onReopenOnboarding}
+            >
+              Revoir le guide rapide
+            </button>
           </div>
         </div>
 

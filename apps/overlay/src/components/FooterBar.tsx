@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { TradeStaticCategory } from '@poe2-pricecheck/core';
 import type { RateLimitSnapshot, ReadyEngineSnapshot } from '../services/pricecheck-service.js';
+import type { ReleaseCheckResult } from '../services/update-checker.js';
 import { CurrencyConverterPopover } from './CurrencyConverterPopover.js';
 import { CurrencyIcon } from './CurrencyIcon.js';
 import { RefreshIcon } from './Icons.js';
@@ -15,9 +16,11 @@ interface FooterBarProps {
   staticData?: TradeStaticCategory[];
   rateLimit: RateLimitSnapshot;
   converterOpen: boolean;
+  releaseInfo?: ReleaseCheckResult | null | undefined;
   onToggleConverter: () => void;
   onCloseConverter: () => void;
   onCopyValue: (text: string) => void;
+  onOpenReleaseUrl: (url: string) => void;
   onSync: () => void;
 }
 
@@ -32,9 +35,11 @@ export function FooterBar({
   staticData,
   rateLimit,
   converterOpen,
+  releaseInfo,
   onToggleConverter,
   onCloseConverter,
   onCopyValue,
+  onOpenReleaseUrl,
   onSync,
 }: FooterBarProps) {
   const [remainingCooldownSecs, setRemainingCooldownSecs] = useState(() =>
@@ -143,6 +148,18 @@ export function FooterBar({
       </div>
 
       <div className="footer-right">
+        {releaseInfo?.hasUpdate && releaseInfo.latestVersion && releaseInfo.htmlUrl && (
+          <button
+            type="button"
+            className="update-badge-btn mono"
+            onClick={() => onOpenReleaseUrl(releaseInfo.htmlUrl!)}
+            title="Nouvelle version disponible — ouvrir la page de téléchargement"
+            aria-label={`Nouvelle version v${releaseInfo.latestVersion} disponible — ouvrir la page de téléchargement`}
+          >
+            ↑ v{releaseInfo.latestVersion}
+          </button>
+        )}
+
         <div
           className="rate-gauge"
           title={gaugeTooltip}

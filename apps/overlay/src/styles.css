@@ -634,7 +634,8 @@ select {
   color: var(--text-muted);
 }
 
-.empty-state kbd {
+.empty-state kbd,
+.onboarding-text kbd {
   display: inline-block;
   padding: 0.08rem 0.42rem;
   border-radius: 2px;
@@ -643,6 +644,107 @@ select {
   color: var(--gold-bright);
   font-family: var(--font-numeric);
   font-size: 0.86rem;
+}
+
+/* ---------- First-Run Onboarding Card ---------- */
+.onboarding-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.56rem;
+  padding: 0.72rem 0.82rem;
+  border-radius: 3px;
+  border: 1px solid rgba(168, 138, 78, 0.36);
+  background: rgba(14, 12, 10, 0.92);
+  box-shadow: inset 0 0 0 1px rgba(228, 197, 116, 0.04);
+}
+
+.onboarding-top {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.onboarding-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.onboarding-title {
+  font-family: var(--font-display);
+  font-size: 1.08rem;
+  color: var(--gold-bright);
+  letter-spacing: 0.03em;
+}
+
+.onboarding-version {
+  font-size: 0.76rem;
+  padding: 0.06rem 0.36rem;
+  border-radius: 2px;
+  background: var(--gold-soft);
+  border: 1px solid rgba(200, 168, 88, 0.36);
+  color: var(--gold-bright);
+}
+
+.onboarding-subtitle {
+  margin: 0;
+  font-size: 0.86rem;
+  color: var(--text-prop);
+}
+
+.onboarding-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.46rem;
+}
+
+.onboarding-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.52rem;
+  font-size: 0.88rem;
+  line-height: 1.38;
+  color: var(--text-primary);
+}
+
+.onboarding-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.32rem;
+  height: 1.32rem;
+  margin-top: 0.06rem;
+  border-radius: 2px;
+  background: var(--gold-soft);
+  border: 1px solid rgba(200, 168, 88, 0.42);
+  color: var(--gold-bright);
+  font-size: 0.78rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.onboarding-text strong {
+  color: #f3ede0;
+}
+
+.onboarding-highlight {
+  color: var(--gold-bright);
+  font-weight: 600;
+}
+
+.onboarding-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 0.14rem;
+}
+
+.onboarding-cta {
+  width: 100%;
+  height: 2.15rem;
 }
 
 /* ---------- Currency Icons ---------- */
@@ -1995,6 +2097,53 @@ select {
   color: var(--red);
 }
 
+.settings-about-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.55rem;
+  padding-top: 0.44rem;
+  border-top: 1px solid var(--border-hairline);
+  font-size: 0.8rem;
+}
+
+.settings-version-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  min-width: 0;
+}
+
+.settings-uptodate-text {
+  color: var(--text-muted);
+}
+
+.settings-update-text {
+  color: var(--gold-bright);
+}
+
+.settings-download-btn {
+  height: 1.56rem;
+  padding: 0 0.48rem;
+  font-size: 0.76rem;
+}
+
+.settings-guide-link {
+  border: none;
+  background: transparent;
+  padding: 0.1rem 0.2rem;
+  color: var(--text-prop);
+  font-size: 0.78rem;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.settings-guide-link:hover {
+  color: var(--gold-bright);
+}
+
 .settings-footer {
   display: flex;
   align-items: center;
@@ -2384,4 +2533,25 @@ select {
 .footer-sync-btn {
   width: 1.65rem;
   height: 1.65rem;
+}
+
+.update-badge-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.06rem 0.38rem;
+  border-radius: 2px;
+  border: 1px solid rgba(200, 168, 88, 0.5);
+  background: rgba(196, 154, 69, 0.16);
+  color: var(--gold-bright);
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.25;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.update-badge-btn:hover {
+  background: rgba(200, 168, 88, 0.28);
+  border-color: var(--gold-bright);
+  color: #fff6dc;
 }
