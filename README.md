@@ -68,6 +68,8 @@
 | **Fermer l'overlay** | `Échap` ou clic en dehors de la fenêtre |
 | **Garder la fenêtre ouverte** | Icône **Épingle (`📌`)** en haut à droite |
 | **Déplacer la fenêtre** | Cliquer-glisser sur la barre de titre (nom de l'objet) |
+| **Naviguer dans les 5 derniers objets** | Boutons `‹ 2/5 ›` dans la barre de titre |
+| **Convertisseur rapide (Div / Ex / Chaos)** | Clic sur le taux `1 div = X ex` en pied de page |
 | **Ouvrir les réglages** | Icône **Engrenage (`⚙`)** en haut à droite |
 
 L'application reste discrètement accessible dans la zone de notification Windows (icône près de l'horloge) pour être quittée ou configurée à tout moment.

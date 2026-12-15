@@ -47,6 +47,12 @@ import {
   type SelectionPresetKind,
   type TolerancePresetKind,
 } from './utils/filter-state.js';
+import {
+  getHistoryItemDisplayName,
+  updateItemHistoryEntry,
+  upsertItemHistory,
+  type ItemHistoryEntry,
+} from './utils/item-history.js';
 
 const BASE_OVERLAY_WIDTH = 520;
 
@@ -93,10 +99,13 @@ export function App() {
   const [elevation, setElevation] = useState<ElevationStatus | null>(null);
   const [isPinned, setIsPinned] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [converterOpen, setConverterOpen] = useState(false);
 
   const [isPricing, setIsPricing] = useState(false);
   const [outcome, setOutcome] = useState<PricecheckOutcome | null>(null);
   const [errorBanner, setErrorBanner] = useState<{ title: string; detail: string } | null>(null);
+  const [history, setHistory] = useState<ItemHistoryEntry[]>([]);
+  const [historyIndex, setHistoryIndex] = useState(0);
 
   // Interactive query & filter controls
   const [filterRows, setFilterRows] = useState<FilterRow[]>([]);
@@ -120,6 +129,8 @@ export function App() {
 
   const lastPoeHwndRef = useRef<number | null>(null);
   const requestIdRef = useRef(0);
+  const historyIndexRef = useRef(historyIndex);
+  historyIndexRef.current = historyIndex;
 
   const shellRef = useRef<HTMLDivElement | null>(null);
   const headerWrapRef = useRef<HTMLDivElement | null>(null);
@@ -138,6 +149,7 @@ export function App() {
       result: PricecheckOutcome,
       selection: SelectionPresetKind | null,
       tolerance: TolerancePresetKind | null,
+      presetRows?: FilterRow[],
     ) => {
       setOutcome(result);
       setPriceOption(result.searchParams.priceOption);
@@ -145,12 +157,13 @@ export function App() {
       setIndexed(result.searchParams.indexed);
       setActiveFuzzyPct(result.searchParams.fuzzyPct);
       setFilterRows(
-        buildInitialFilterRows(
-          result.item,
-          result.ranking,
-          result.ladder.appliedFilters,
-          result.searchParams.fuzzyPct,
-        ),
+        presetRows ??
+          buildInitialFilterRows(
+            result.item,
+            result.ranking,
+            result.ladder.appliedFilters,
+            result.searchParams.fuzzyPct,
+          ),
       );
       setActiveSelection(selection);
       setActiveTolerance(tolerance);
@@ -162,7 +175,29 @@ export function App() {
     [],
   );
 
+  const restoreHistoryEntry = useCallback(
+    (entry: ItemHistoryEntry) => {
+      syncOutcomeToControls(
+        entry.outcome,
+        entry.activeSelection,
+        entry.activeTolerance,
+        entry.filterRows,
+      );
+      setPriceOption(entry.priceOption);
+      setStatus(entry.status);
+      setIndexed(entry.indexed);
+      setActiveFuzzyPct(entry.activeFuzzyPct);
+      setIsDirty(entry.isDirty);
+      setErrorBanner(entry.errorBanner);
+      setSettingsOpen(false);
+    },
+    [syncOutcomeToControls],
+  );
+
   const runSync = useCallback(async (forceRefresh: boolean) => {
+    if (forceRefresh) {
+      setConverterOpen(false);
+    }
     setCacheState({
       status: 'loading',
       message: forceRefresh ? 'Synchronisation…' : 'Chargement…',
@@ -188,6 +223,7 @@ export function App() {
       const reqId = ++requestIdRef.current;
       setErrorBanner(null);
       setSettingsOpen(false);
+      setConverterOpen(false);
       setInspectedGroupKey(null);
       setIsPricing(true);
 
@@ -196,11 +232,29 @@ export function App() {
         if (requestIdRef.current !== reqId) {
           return;
         }
-        syncOutcomeToControls(
-          result,
-          'auto',
-          fuzzyPctToTolerancePreset(result.searchParams.fuzzyPct),
+        const initialRows = buildInitialFilterRows(
+          result.item,
+          result.ranking,
+          result.ladder.appliedFilters,
+          result.searchParams.fuzzyPct,
         );
+        const initialTolerance = fuzzyPctToTolerancePreset(result.searchParams.fuzzyPct);
+        const newEntry: ItemHistoryEntry = {
+          rawText,
+          outcome: result,
+          filterRows: initialRows,
+          activeSelection: 'auto',
+          activeTolerance: initialTolerance,
+          priceOption: result.searchParams.priceOption,
+          status: result.searchParams.status,
+          indexed: result.searchParams.indexed,
+          activeFuzzyPct: result.searchParams.fuzzyPct,
+          isDirty: false,
+          errorBanner: null,
+        };
+        setHistory((prev) => upsertItemHistory(prev, newEntry));
+        setHistoryIndex(0);
+        syncOutcomeToControls(result, 'auto', initialTolerance, initialRows);
       } catch (err) {
         if (requestIdRef.current !== reqId) {
           return;
@@ -230,6 +284,9 @@ export function App() {
         return;
       }
       const reqId = ++requestIdRef.current;
+      const targetRawText = history[historyIndex]?.rawText ?? outcome.item.rawText;
+      const targetIndex = historyIndex;
+
       setErrorBanner(null);
       setInspectedGroupKey(null);
       setIsPricing(true);
@@ -258,13 +315,53 @@ export function App() {
         if (requestIdRef.current !== reqId) {
           return;
         }
-        syncOutcomeToControls(result, effectiveSelection, effectiveTolerance);
+        const nextRows = buildInitialFilterRows(
+          result.item,
+          result.ranking,
+          result.ladder.appliedFilters,
+          result.searchParams.fuzzyPct,
+        );
+        setHistory((prev) => {
+          const foundIdx = prev.findIndex((e) => e.rawText === targetRawText);
+          const idxToUpdate = foundIdx >= 0 ? foundIdx : targetIndex;
+          return updateItemHistoryEntry(prev, idxToUpdate, (existing) => ({
+            ...existing,
+            outcome: result,
+            filterRows: nextRows,
+            activeSelection: effectiveSelection,
+            activeTolerance: effectiveTolerance,
+            priceOption: result.searchParams.priceOption,
+            status: result.searchParams.status,
+            indexed: result.searchParams.indexed,
+            activeFuzzyPct: result.searchParams.fuzzyPct,
+            isDirty: false,
+            errorBanner: null,
+          }));
+        });
+        syncOutcomeToControls(result, effectiveSelection, effectiveTolerance, nextRows);
       } catch (err) {
         if (requestIdRef.current !== reqId) {
           return;
         }
+        const formatted = formatErrorMessage(err);
         setRateLimit(pricecheckService.getRateLimitSnapshot());
-        setErrorBanner(formatErrorMessage(err));
+        setErrorBanner(formatted);
+        setHistory((prev) => {
+          const foundIdx = prev.findIndex((e) => e.rawText === targetRawText);
+          const idxToUpdate = foundIdx >= 0 ? foundIdx : targetIndex;
+          return updateItemHistoryEntry(prev, idxToUpdate, (existing) => ({
+            ...existing,
+            filterRows: effectiveRows,
+            activeSelection: effectiveSelection,
+            activeTolerance: effectiveTolerance,
+            priceOption,
+            status,
+            indexed,
+            activeFuzzyPct: effectiveFuzzy,
+            isDirty,
+            errorBanner: formatted,
+          }));
+        });
       } finally {
         if (requestIdRef.current === reqId) {
           setIsPricing(false);
@@ -276,12 +373,65 @@ export function App() {
       activeSelection,
       activeTolerance,
       filterRows,
+      history,
+      historyIndex,
       indexed,
+      isDirty,
       isPricing,
       outcome,
       priceOption,
       status,
       syncOutcomeToControls,
+    ],
+  );
+
+  const handleNavigateHistory = useCallback(
+    (nextIndex: number) => {
+      if (nextIndex < 0 || nextIndex >= history.length || nextIndex === historyIndex) {
+        return;
+      }
+      const nextEntry = history[nextIndex];
+      if (!nextEntry) {
+        return;
+      }
+
+      requestIdRef.current += 1;
+      setIsPricing(false);
+
+      if (outcome) {
+        setHistory((prev) =>
+          updateItemHistoryEntry(prev, historyIndex, (existing) => ({
+            ...existing,
+            filterRows,
+            activeSelection,
+            activeTolerance,
+            priceOption,
+            status,
+            indexed,
+            activeFuzzyPct,
+            isDirty,
+            errorBanner,
+          })),
+        );
+      }
+
+      setHistoryIndex(nextIndex);
+      restoreHistoryEntry(nextEntry);
+    },
+    [
+      activeFuzzyPct,
+      activeSelection,
+      activeTolerance,
+      errorBanner,
+      filterRows,
+      history,
+      historyIndex,
+      indexed,
+      isDirty,
+      outcome,
+      priceOption,
+      restoreHistoryEntry,
+      status,
     ],
   );
 
@@ -302,7 +452,7 @@ export function App() {
       return;
     }
     const target = event.target as HTMLElement | null;
-    if (target?.closest('button, input, select, a, [role="button"]')) {
+    if (target?.closest('button, input, select, a, [role="button"], .history-pager')) {
       return;
     }
     try {
@@ -426,22 +576,33 @@ export function App() {
       if (outcome && prevWeights !== nextWeights) {
         const nextRanking = pricecheckService.rerankItem(outcome.item);
         const initialApplied = nextRanking.selectedFilters.map((f) => ({ id: f.id }));
-        setOutcome((prev) => (prev ? { ...prev, ranking: nextRanking } : prev));
-        setFilterRows(
-          buildInitialFilterRows(
-            outcome.item,
-            nextRanking,
-            initialApplied,
-            res.settings.defaultFuzzyPct,
-          ),
+        const nextRows = buildInitialFilterRows(
+          outcome.item,
+          nextRanking,
+          initialApplied,
+          res.settings.defaultFuzzyPct,
         );
+        const nextTol = fuzzyPctToTolerancePreset(res.settings.defaultFuzzyPct);
+        setOutcome((prev) => (prev ? { ...prev, ranking: nextRanking } : prev));
+        setFilterRows(nextRows);
         setActiveFuzzyPct(res.settings.defaultFuzzyPct);
         setActiveSelection('auto');
-        setActiveTolerance(fuzzyPctToTolerancePreset(res.settings.defaultFuzzyPct));
+        setActiveTolerance(nextTol);
         setIsDirty(true);
+        setHistory((prev) =>
+          updateItemHistoryEntry(prev, historyIndex, (existing) => ({
+            ...existing,
+            outcome: { ...existing.outcome, ranking: nextRanking },
+            filterRows: nextRows,
+            activeFuzzyPct: res.settings.defaultFuzzyPct,
+            activeSelection: 'auto',
+            activeTolerance: nextTol,
+            isDirty: true,
+          })),
+        );
       }
     },
-    [activeMetaWeights, outcome, settings.defaultPriceOption],
+    [activeMetaWeights, historyIndex, outcome, settings.defaultPriceOption],
   );
 
   // Subscribe to background or manual remote MetaWeights updates
@@ -454,15 +615,22 @@ export function App() {
         }
         const nextRanking = pricecheckService.rerankItem(prev.item);
         const initialApplied = nextRanking.selectedFilters.map((f) => ({ id: f.id }));
-        setFilterRows(
-          buildInitialFilterRows(
-            prev.item,
-            nextRanking,
-            initialApplied,
-            settings.defaultFuzzyPct,
-          ),
+        const nextRows = buildInitialFilterRows(
+          prev.item,
+          nextRanking,
+          initialApplied,
+          settings.defaultFuzzyPct,
         );
+        setFilterRows(nextRows);
         setIsDirty(true);
+        setHistory((hist) =>
+          updateItemHistoryEntry(hist, historyIndexRef.current, (existing) => ({
+            ...existing,
+            outcome: { ...existing.outcome, ranking: nextRanking },
+            filterRows: nextRows,
+            isDirty: true,
+          })),
+        );
         return { ...prev, ranking: nextRanking };
       });
     });
@@ -486,6 +654,7 @@ export function App() {
   );
 
   const handleInspectGroup = useCallback((group: PriceGroup) => {
+    setConverterOpen(false);
     setInspectedGroupKey((prev) => (prev === group.key ? null : group.key));
     setInspectedIndex(0);
   }, []);
@@ -549,16 +718,20 @@ export function App() {
       });
   }, [runSync]);
 
-  // Global keyboard shortcuts: Esc always closes; Enter reruns search if dirty; Left/Right pages inspector
+  // Global keyboard shortcuts: Esc closes converter popover first (or overlay); Enter reruns search if dirty; Left/Right pages inspector
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
+        if (converterOpen) {
+          setConverterOpen(false);
+          return;
+        }
         handleClose();
         return;
       }
 
-      if (inspectedGroup && !settingsOpen) {
+      if (inspectedGroup && !settingsOpen && !converterOpen) {
         if (event.key === 'ArrowLeft') {
           event.preventDefault();
           setInspectedIndex((idx) => Math.max(0, idx - 1));
@@ -571,7 +744,14 @@ export function App() {
         }
       }
 
-      if (event.key === 'Enter' && !settingsOpen && isDirty && outcome && !isPricing) {
+      if (
+        event.key === 'Enter' &&
+        !settingsOpen &&
+        !converterOpen &&
+        isDirty &&
+        outcome &&
+        !isPricing
+      ) {
         const tag = (event.target as HTMLElement | null)?.tagName;
         if (tag !== 'BUTTON' && tag !== 'TEXTAREA') {
           event.preventDefault();
@@ -582,7 +762,16 @@ export function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleClose, handleRerunSearch, inspectedGroup, isDirty, isPricing, outcome, settingsOpen]);
+  }, [
+    converterOpen,
+    handleClose,
+    handleRerunSearch,
+    inspectedGroup,
+    isDirty,
+    isPricing,
+    outcome,
+    settingsOpen,
+  ]);
 
   // Tauri event listeners: item-captured & tray-sync-caches
   useEffect(() => {
@@ -598,6 +787,7 @@ export function App() {
           lastPoeHwndRef.current = payload.capture.poeHwnd;
 
           if (!payload.capture.ok || !payload.capture.rawText.trim()) {
+            setConverterOpen(false);
             setOutcome(null);
             setFilterRows([]);
             setIsPricing(false);
@@ -642,6 +832,16 @@ export function App() {
     (cacheState.status === 'ready' ? cacheState.snapshot.staticData : undefined);
   const cardRaritySlug = outcome?.item ? outcome.item.rarity.toLowerCase() : 'normal';
 
+  const prevHistoryEntry = historyIndex > 0 ? history[historyIndex - 1] : undefined;
+  const nextHistoryEntry =
+    historyIndex < history.length - 1 ? history[historyIndex + 1] : undefined;
+  const prevItemName = prevHistoryEntry
+    ? getHistoryItemDisplayName(prevHistoryEntry.outcome.item)
+    : undefined;
+  const nextItemName = nextHistoryEntry
+    ? getHistoryItemDisplayName(nextHistoryEntry.outcome.item)
+    : undefined;
+
   return (
     <div className="overlay-shell" ref={shellRef}>
       <div
@@ -652,8 +852,15 @@ export function App() {
             item={outcome?.item}
             isPinned={isPinned}
             settingsOpen={settingsOpen}
+            historyCount={history.length}
+            historyIndex={historyIndex}
+            prevItemName={prevItemName}
+            nextItemName={nextItemName}
+            onHistoryPrev={() => handleNavigateHistory(historyIndex - 1)}
+            onHistoryNext={() => handleNavigateHistory(historyIndex + 1)}
             onTogglePin={handleTogglePin}
             onToggleSettings={() => {
+              setConverterOpen(false);
               setInspectedGroupKey(null);
               setSettingsOpen((prev) => !prev);
             }}
@@ -775,11 +982,26 @@ export function App() {
           )}
         </main>
 
+        {converterOpen && cacheState.status === 'ready' && (
+          <div
+            className="converter-backdrop"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setConverterOpen(false);
+            }}
+          />
+        )}
+
         <div ref={footerWrapRef} className="footer-wrap">
           <FooterBar
             cacheState={cacheState}
             {...(activeStaticData ? { staticData: activeStaticData } : {})}
             rateLimit={rateLimit}
+            converterOpen={converterOpen && cacheState.status === 'ready'}
+            onToggleConverter={() => setConverterOpen((prev) => !prev)}
+            onCloseConverter={() => setConverterOpen(false)}
+            onCopyValue={handleCopyPrice}
             onSync={() => void runSync(true)}
           />
         </div>

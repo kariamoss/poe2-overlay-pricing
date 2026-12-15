@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { TradeStaticCategory } from '@poe2-pricecheck/core';
 import type { RateLimitSnapshot, ReadyEngineSnapshot } from '../services/pricecheck-service.js';
+import { CurrencyConverterPopover } from './CurrencyConverterPopover.js';
 import { CurrencyIcon } from './CurrencyIcon.js';
 import { RefreshIcon } from './Icons.js';
 
@@ -13,6 +14,10 @@ interface FooterBarProps {
   cacheState: FooterCacheState;
   staticData?: TradeStaticCategory[];
   rateLimit: RateLimitSnapshot;
+  converterOpen: boolean;
+  onToggleConverter: () => void;
+  onCloseConverter: () => void;
+  onCopyValue: (text: string) => void;
   onSync: () => void;
 }
 
@@ -22,7 +27,16 @@ function gaugeLevel(util: number, cooldownSecs: number): 'ok' | 'warn' | 'crit' 
   return 'ok';
 }
 
-export function FooterBar({ cacheState, staticData, rateLimit, onSync }: FooterBarProps) {
+export function FooterBar({
+  cacheState,
+  staticData,
+  rateLimit,
+  converterOpen,
+  onToggleConverter,
+  onCloseConverter,
+  onCopyValue,
+  onSync,
+}: FooterBarProps) {
   const [remainingCooldownSecs, setRemainingCooldownSecs] = useState(() =>
     rateLimit.cooldownMs > 0 ? Math.ceil(rateLimit.cooldownMs / 1000) : 0,
   );
@@ -78,24 +92,40 @@ export function FooterBar({ cacheState, staticData, rateLimit, onSync }: FooterB
     staticData ?? (cacheState.status === 'ready' ? cacheState.snapshot.staticData : undefined);
 
   return (
-    <footer className="overlay-footer">
-      <div className="footer-left">
-        {cacheState.status === 'ready' && (
-          <>
-            <span className="status-dot dot-ready" />
-            <span className="footer-league" title={cacheState.snapshot.league}>
-              {cacheState.snapshot.league}
-            </span>
-            <span className="footer-sep">·</span>
-            <span className="footer-rate mono">
-              <span>1</span>
-              <CurrencyIcon currency="divine" staticData={resolvedStatic} size={18} />
-              <span>div = {Math.round(cacheState.snapshot.rates.divineInExalted)}</span>
-              <CurrencyIcon currency="exalted" staticData={resolvedStatic} size={18} />
-              <span>ex</span>
-            </span>
-          </>
-        )}
+    <>
+      {converterOpen && cacheState.status === 'ready' && (
+        <CurrencyConverterPopover
+          rates={cacheState.snapshot.rates}
+          staticData={resolvedStatic}
+          onCopyValue={onCopyValue}
+          onClose={onCloseConverter}
+        />
+      )}
+      <footer className="overlay-footer">
+        <div className="footer-left">
+          {cacheState.status === 'ready' && (
+            <>
+              <span className="status-dot dot-ready" />
+              <span className="footer-league" title={cacheState.snapshot.league}>
+                {cacheState.snapshot.league}
+              </span>
+              <span className="footer-sep">·</span>
+              <button
+                type="button"
+                className={`footer-rate-btn mono ${converterOpen ? 'footer-rate-btn-active' : ''}`}
+                onClick={onToggleConverter}
+                title="Convertisseur rapide"
+                aria-expanded={converterOpen}
+                aria-label="Convertisseur rapide"
+              >
+                <span>1</span>
+                <CurrencyIcon currency="divine" staticData={resolvedStatic} size={18} />
+                <span>div = {Math.round(cacheState.snapshot.rates.divineInExalted)}</span>
+                <CurrencyIcon currency="exalted" staticData={resolvedStatic} size={18} />
+                <span>ex</span>
+              </button>
+            </>
+          )}
         {cacheState.status === 'loading' && (
           <>
             <span className="status-dot dot-loading" />
@@ -145,5 +175,6 @@ export function FooterBar({ cacheState, staticData, rateLimit, onSync }: FooterB
         </button>
       </div>
     </footer>
+    </>
   );
 }

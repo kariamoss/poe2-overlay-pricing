@@ -1,10 +1,16 @@
 import type { ItemRarity, ParsedItem } from '@poe2-pricecheck/core';
-import { CloseIcon, PinIcon, SettingsIcon } from './Icons.js';
+import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, PinIcon, SettingsIcon } from './Icons.js';
 
 interface HeaderBarProps {
   item: ParsedItem | undefined;
   isPinned: boolean;
   settingsOpen: boolean;
+  historyCount: number;
+  historyIndex: number;
+  prevItemName?: string | undefined;
+  nextItemName?: string | undefined;
+  onHistoryPrev: () => void;
+  onHistoryNext: () => void;
   onTogglePin: () => void;
   onToggleSettings: () => void;
   onClose: () => void;
@@ -62,6 +68,12 @@ export function HeaderBar({
   item,
   isPinned,
   settingsOpen,
+  historyCount,
+  historyIndex,
+  prevItemName,
+  nextItemName,
+  onHistoryPrev,
+  onHistoryNext,
   onTogglePin,
   onToggleSettings,
   onClose,
@@ -116,6 +128,49 @@ export function HeaderBar({
       </div>
 
       <div className="header-actions">
+        {historyCount >= 2 && (
+          <div className="history-pager" role="group" aria-label="Historique des objets">
+            <button
+              type="button"
+              className="icon-btn history-nav-btn"
+              disabled={historyIndex <= 0}
+              onClick={onHistoryPrev}
+              title={
+                prevItemName
+                  ? `Objet précédent : ${prevItemName}`
+                  : 'Aucun objet précédent'
+              }
+              aria-label={
+                prevItemName
+                  ? `Objet précédent : ${prevItemName}`
+                  : 'Aucun objet précédent'
+              }
+            >
+              <ChevronLeftIcon size={12} />
+            </button>
+            <span className="history-count mono">
+              {historyIndex + 1}/{historyCount}
+            </span>
+            <button
+              type="button"
+              className="icon-btn history-nav-btn"
+              disabled={historyIndex >= historyCount - 1}
+              onClick={onHistoryNext}
+              title={
+                nextItemName
+                  ? `Objet suivant : ${nextItemName}`
+                  : 'Aucun objet suivant'
+              }
+              aria-label={
+                nextItemName
+                  ? `Objet suivant : ${nextItemName}`
+                  : 'Aucun objet suivant'
+              }
+            >
+              <ChevronRightIcon size={12} />
+            </button>
+          </div>
+        )}
         <button
           type="button"
           className={`icon-btn ${isPinned ? 'icon-btn-active' : ''}`}

@@ -323,3 +323,14 @@ npm run dev:overlay
 - `npm test` (`vitest run`) : `112/112` tests passés (`15/15` fichiers).
 - `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` : `12/12` tests Rust passés.
 - `npm run build:release` : OK (`PoE2 Pricecheck_0.1.0_x64-setup.exe`, `3 419 696` octets sous `apps/overlay/src-tauri/target/release/bundle/nsis/`).
+
+---
+
+### Micro-fonctionnalités de confort UI (`apps/overlay/src/`, sans appel réseau supplémentaire) (Terminée)
+- **Historique de navigation des 5 derniers objets (`‹ ›`)** (`apps/overlay/src/utils/item-history.ts`, `components/HeaderBar.tsx`, `App.tsx`, `styles.css`, `apps/overlay/test/history-and-converter.test.ts`) :
+  - Historique circulaire en mémoire borné à `5` entrées (`ItemHistoryEntry` : objet parsé, filtres actifs, estimation, paliers de marché, éventuelle erreur) avec déduplication sur `rawText` exact (mise à jour et remontée en tête lors d'un nouvel `Alt+E`, mise à jour en place lors d'une relance `Rechercher` sur un ancien objet).
+  - Contrôle discret `‹ 2/5 ›` via `<button>` dans `HeaderBar` à gauche des boutons `📌 / ⚙ / ✕` (affiché dès `2` objets, ignoré par le drag de fenêtre, tooltips indiquant le nom de l'objet précédent/suivant et états désactivés aux bornes).
+- **Convertisseur rapide de devises** (`apps/overlay/src/utils/currency-converter.ts`, `components/CurrencyConverterPopover.tsx`, `components/FooterBar.tsx`, `App.tsx`, `styles.css`) :
+  - Taux `1 div = X ex` du pied de page cliquable (curseur pointeur, surlignage doré au survol, tooltip `Convertisseur rapide`) ouvrant une bulle compacte ancrée au-dessus du pied de page, calculée uniquement sur `CurrencyRatesSnapshot` en mémoire.
+  - Champ numérique autofocusé acceptant `.` et `,` (`0.4` ou `0,4`), bascule de devise source (`Div` / `Ex` / `Chaos`), raccourcis `0.25`, `0.5`, `0.75`, affichage instantané des autres devises principales avec icônes d'orbes et bouton de copie discret sur chaque résultat arrondi ; fermeture prioritaire au clic hors bulle ou sur `Échap` sans fermer l'overlay.
+- **Vérifications** : `npm run typecheck` OK, `npm test` `117/117` (`16/16` fichiers), `npm run build:overlay` OK (`packages/core` inchangé).
