@@ -1,7 +1,13 @@
-# PoE2 Pricecheck
+<p align="center">
+  <img src="./assets/icon.png" alt="Icône PoE2 Pricecheck" width="96" />
+</p>
 
-**Un overlay de price-check rapide, léger et 100 % local pour Path of Exile 2.**  
-Sans Overwolf, sans publicité, sans compte tiers et habillé dans le style natif du jeu.
+<h1 align="center">PoE2 Pricecheck</h1>
+
+<p align="center">
+  <strong>Un overlay de price-check rapide, léger et 100 % local pour Path of Exile 2.</strong><br />
+  Sans Overwolf, sans publicité, sans compte tiers et habillé dans le style natif du jeu.
+</p>
 
 <p align="center">
   <img src="./assets/preview.jpg" alt="Aperçu de PoE2 Pricecheck en jeu" width="480" />

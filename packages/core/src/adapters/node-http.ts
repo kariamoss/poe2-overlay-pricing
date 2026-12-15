@@ -10,7 +10,7 @@ export interface NodeHttpTransportOptions {
 }
 
 const DEFAULT_USER_AGENT =
-  'OAuth poe2-local-pricecheck/1.0.0 (contact: kariamoss@users.noreply.github.com)';
+  'OAuth poe2-local-pricecheck/1.0.1 (contact: kariamoss@users.noreply.github.com)';
 const DEFAULT_TIMEOUT_MS = 15_000;
 
 /**

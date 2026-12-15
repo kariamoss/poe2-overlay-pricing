@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Tag de release optionnel (ex. v1.0.0 ; vide = v<version>)'
+        description: 'Tag de release optionnel (ex. v1.0.1 ; vide = v<version>)'
         required: false
         type: string
         default: ''

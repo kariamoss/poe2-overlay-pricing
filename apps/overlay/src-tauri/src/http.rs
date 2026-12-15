@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 pub const DEFAULT_USER_AGENT: &str =
-    "OAuth poe2-local-pricecheck/1.0.0 (contact: kariamoss@users.noreply.github.com)";
+    "OAuth poe2-local-pricecheck/1.0.1 (contact: kariamoss@users.noreply.github.com)";
 pub const DEFAULT_TIMEOUT_MS: u64 = 15_000;
 const MIN_TIMEOUT_MS: u64 = 500;
 const MAX_TIMEOUT_MS: u64 = 120_000;

@@ -96,7 +96,7 @@ function parseArgs(argv: string[]): CliOptions {
   let cacheDir = process.env['POE2_CACHE_DIR'] ?? resolve(process.cwd(), '.cache');
   let userAgent =
     process.env['POE2_USER_AGENT'] ??
-    'OAuth poe2-local-pricecheck/1.0.0 (contact: kariamoss@users.noreply.github.com)';
+    'OAuth poe2-local-pricecheck/1.0.1 (contact: kariamoss@users.noreply.github.com)';
   let forceRefresh: boolean | undefined;
   let slots: string[] | undefined;
   let highMinDiv = 3;

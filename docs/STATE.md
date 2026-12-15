@@ -304,7 +304,7 @@ npm run dev:overlay
 
 ### Modules & configurations implémentés
 - **Packaging Tauri v2 & icônes (`apps/overlay/src-tauri/tauri.conf.json`, `icons/`, `src/http.rs`)** :
-  - Identité release alignée sur `1.0.0` (`productName: "PoE2 Pricecheck"`, `identifier: "com.poe2pricecheck.overlay"`), icônes multi-résolutions obsidienne/or régénérées via `tauri icon` (`32x32.png`, `64x64.png`, `128x128.png`, `128x128@2x.png`, `icon.png`, `icon.ico`), et cible Windows `targets: ["nsis"]` (`installMode: "currentUser"`, `webviewInstallMode: "downloadBootstrapper"` léger).
+  - Identité release alignée sur `1.0.1` (`productName: "PoE2 Pricecheck"`, `identifier: "com.poe2pricecheck.overlay"`), icônes multi-résolutions générées via `tauri icon` (`32x32.png`, `64x64.png`, `128x128.png`, `128x128@2x.png`, `icon.png`, `icon.ico` + `installerIcon` NSIS), et cible Windows `targets: ["nsis"]` (`installMode: "currentUser"`, `webviewInstallMode: "downloadBootstrapper"` léger).
   - Vérification `TauriHttpTransport` / `http.rs` : `validate_request_url` valide `http://`/`https://` sans restriction bloquante sur `raw.githubusercontent.com` et `gist.githubusercontent.com` (+ test unitaire dédié).
   - Scripts racine dans `package.json` : `build:release` (`tsc -b` + `tauri build`) et `meta:validate` (`scripts/validate-meta-weights.ts` vérifiant `validateMetaWeights` et la couverture minimale `--min-slots`, défaut `15`).
 - **Zéro configuration pour les utilisateurs (`apps/overlay/src/services/meta-weights-bundle.ts`, `user-settings.ts`, `pricecheck-service.ts`, `SettingsDrawer.tsx`, `App.tsx`)** :
@@ -312,7 +312,7 @@ npm run dev:overlay
   - URL distante par défaut : `https://raw.githubusercontent.com/kariamoss/poe2-overlay-pricing/meta-data/meta-weights.json` dans `DEFAULT_USER_SETTINGS`, tout en restant modifiable ou vidable (chaîne vide persistée) dans `⚙ Réglages`.
 - **Garde-fous CI `meta-sync` (`apps/cli/src/meta-sync.ts`, `apps/cli/src/index.ts`, `apps/cli/test/meta-sync-ci.test.ts`)** :
   - Ajout de `--min-slots <n>` (défaut `15`) et `--ci` avec `calibrateAndWriteOutputs` et `isHttp403Error` : en mode `--ci`, un HTTP `403` (challenge Cloudflare) logue un diagnostic explicite et termine en erreur sans écraser `meta-weights.json`, et `--out` n'est écrit que si `>= minSlots` sont collectés et `validateMetaWeights` réussit.
-  - `User-Agent` GGG explicite : `OAuth poe2-local-pricecheck/1.0.0 (contact: kariamoss@users.noreply.github.com)`.
+  - `User-Agent` GGG explicite : `OAuth poe2-local-pricecheck/1.0.1 (contact: kariamoss@users.noreply.github.com)`.
 - **Workflows GitHub Actions (`.github/workflows/meta-sync.yml`, `.github/workflows/release.yml`) & `cheatsheet_poe2_pricecheck.md`** :
   - `meta-sync.yml` : cron hebdomadaire (`0 4 * * 1`) + `workflow_dispatch` (`league`, `sample_size`, `slots`), secret `POE_SESSID`, upload artifacts `meta-report.md` + snapshot (14 jours), validation `meta:validate` et publication sur la branche orpheline `meta-data` (`chore(meta): sync <league> [skip ci]`).
   - `release.yml` : déclenché sur tags `v*` ou `workflow_dispatch` (`windows-latest`), sync optionnel depuis `origin/meta-data`, `meta:validate`, `typecheck`, `npm test`, `cargo test`, `npm run build:release`, génération `SHA256SUMS.txt` / `.sha256` et publication GitHub Release via `softprops/action-gh-release@v2`.
