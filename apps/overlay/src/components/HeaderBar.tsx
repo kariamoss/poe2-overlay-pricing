@@ -1,0 +1,155 @@
+import type { ItemRarity, ParsedItem } from '@poe2-pricecheck/core';
+import { CloseIcon, PinIcon, SettingsIcon } from './Icons.js';
+
+interface HeaderBarProps {
+  item: ParsedItem | undefined;
+  isPinned: boolean;
+  settingsOpen: boolean;
+  onTogglePin: () => void;
+  onToggleSettings: () => void;
+  onClose: () => void;
+}
+
+function rarityClassName(rarity: ItemRarity): string {
+  switch (rarity) {
+    case 'Unique':
+      return 'rarity-unique';
+    case 'Rare':
+      return 'rarity-rare';
+    case 'Magic':
+      return 'rarity-magic';
+    case 'Currency':
+      return 'rarity-currency';
+    case 'Gem':
+      return 'rarity-gem';
+    default:
+      return 'rarity-normal';
+  }
+}
+
+interface StateBadge {
+  key: string;
+  label: string;
+  tone: 'danger' | 'fractured' | 'desecrated' | 'warn';
+}
+
+function getActiveStateBadges(item: ParsedItem): StateBadge[] {
+  const badges: StateBadge[] = [];
+  if (item.states.doubleCorrupted) {
+    badges.push({ key: 'doubleCorrupted', label: '2× Corrupted', tone: 'danger' });
+  } else if (item.states.corrupted) {
+    badges.push({ key: 'corrupted', label: 'Corrupted', tone: 'danger' });
+  }
+  if (item.states.fractured) {
+    badges.push({ key: 'fractured', label: 'Fractured', tone: 'fractured' });
+  }
+  if (item.states.desecrated) {
+    badges.push({ key: 'desecrated', label: 'Desecrated', tone: 'desecrated' });
+  }
+  if (item.states.unidentified) {
+    badges.push({ key: 'unidentified', label: 'Unidentified', tone: 'warn' });
+  }
+  if (item.states.mirrored) {
+    badges.push({ key: 'mirrored', label: 'Mirrored', tone: 'warn' });
+  }
+  if (item.states.sanctified) {
+    badges.push({ key: 'sanctified', label: 'Sanctified', tone: 'warn' });
+  }
+  return badges;
+}
+
+export function HeaderBar({
+  item,
+  isPinned,
+  settingsOpen,
+  onTogglePin,
+  onToggleSettings,
+  onClose,
+}: HeaderBarProps) {
+  const primaryTitle = item ? item.name || item.typeLine : 'PoE2 Pricecheck';
+  const showBaseInSubtitle = Boolean(item?.name && item.typeLine);
+  const raritySlug = item ? item.rarity.toLowerCase() : 'normal';
+
+  const subtitleParts: string[] = [];
+  if (item) {
+    if (showBaseInSubtitle) {
+      subtitleParts.push(item.typeLine);
+    }
+    if (item.itemLevel !== undefined) {
+      subtitleParts.push(`iLvl ${item.itemLevel}`);
+    } else if (item.stackSize && item.stackSize.current > 1) {
+      subtitleParts.push(`Stack ×${item.stackSize.current}`);
+    }
+  }
+
+  const badges = item ? getActiveStateBadges(item) : [];
+
+  return (
+    <header
+      className={`overlay-header poe-cartouche poe-cartouche-${raritySlug}`}
+      data-tauri-drag-region
+    >
+      <div className="header-identity" data-tauri-drag-region>
+        <div className="header-title-row" data-tauri-drag-region>
+          <h1
+            className={`item-title ${item ? rarityClassName(item.rarity) : 'rarity-normal'}`}
+            title={item?.name ? `${item.name} — ${item.typeLine}` : primaryTitle}
+            data-tauri-drag-region
+          >
+            {primaryTitle}
+          </h1>
+        </div>
+        {(subtitleParts.length > 0 || badges.length > 0) && (
+          <div className="header-sub-row" data-tauri-drag-region>
+            {subtitleParts.length > 0 && (
+              <span className="item-subtitle-text" data-tauri-drag-region>
+                {subtitleParts.join(' · ')}
+              </span>
+            )}
+            {badges.map((b) => (
+              <span key={b.key} className={`state-badge state-${b.tone}`}>
+                {b.label}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="header-actions">
+        <button
+          type="button"
+          className={`icon-btn ${isPinned ? 'icon-btn-active' : ''}`}
+          onClick={onTogglePin}
+          title={
+            isPinned
+              ? 'Épinglé (ne se masque pas à la perte de focus) — cliquer pour détacher'
+              : 'Épingler la fenêtre'
+          }
+          aria-pressed={isPinned}
+          aria-label="Épingler"
+        >
+          <PinIcon size={14} />
+        </button>
+        <button
+          type="button"
+          className={`icon-btn ${settingsOpen ? 'icon-btn-active' : ''}`}
+          onClick={onToggleSettings}
+          title="Réglages"
+          aria-pressed={settingsOpen}
+          aria-label="Réglages"
+        >
+          <SettingsIcon size={14} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn icon-btn-close"
+          onClick={onClose}
+          title="Fermer (Échap)"
+          aria-label="Fermer"
+        >
+          <CloseIcon size={14} />
+        </button>
+      </div>
+    </header>
+  );
+}

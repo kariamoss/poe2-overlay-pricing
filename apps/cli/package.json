@@ -1,0 +1,16 @@
+{
+  "name": "@poe2-pricecheck/cli",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "poe2-cli": "./dist/index.js"
+  },
+  "dependencies": {
+    "@poe2-pricecheck/core": "*"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "start": "tsx --conditions=development src/index.ts"
+  }
+}

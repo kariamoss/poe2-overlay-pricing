@@ -1,0 +1,130 @@
+name: Meta-Sync (Weekly)
+
+on:
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      league:
+        description: 'Ligue Trade2 ciblée (vide = détection automatique)'
+        required: false
+        type: string
+        default: ''
+      sample_size:
+        description: "Taille d'échantillon par tranche (défaut 80, max 100)"
+        required: false
+        type: string
+        default: '80'
+      slots:
+        description: 'Liste de slots séparés par des virgules (vide = tous les 19 slots)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  meta-sync:
+    name: Calibrate & publish meta-weights
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run meta-sync (--ci)
+        id: sync
+        env:
+          POE_SESSID: ${{ secrets.POE_SESSID }}
+          INPUT_LEAGUE: ${{ inputs.league }}
+          INPUT_SAMPLE_SIZE: ${{ inputs.sample_size }}
+          INPUT_SLOTS: ${{ inputs.slots }}
+        run: |
+          SAMPLE_SIZE="${INPUT_SAMPLE_SIZE:-80}"
+          MIN_SLOTS=15
+          ARGS=(
+            "meta-sync"
+            "--ci"
+            "--fresh"
+            "--sample-size" "$SAMPLE_SIZE"
+            "--out" "meta-weights.json"
+            "--report" "meta-report.md"
+          )
+
+          if [ -n "$INPUT_LEAGUE" ]; then
+            ARGS+=("--league" "$INPUT_LEAGUE")
+          fi
+
+          if [ -n "$INPUT_SLOTS" ]; then
+            ARGS+=("--slots" "$INPUT_SLOTS")
+            SLOT_COUNT=$(echo "$INPUT_SLOTS" | tr ',' '\n' | sed '/^$/d' | wc -l)
+            if [ "$SLOT_COUNT" -lt "$MIN_SLOTS" ]; then
+              MIN_SLOTS="$SLOT_COUNT"
+            fi
+          fi
+
+          ARGS+=("--min-slots" "$MIN_SLOTS")
+          echo "min_slots=${MIN_SLOTS}" >> "$GITHUB_OUTPUT"
+
+          npx tsx --conditions=development apps/cli/src/index.ts "${ARGS[@]}"
+
+      - name: Validate generated meta-weights.json
+        if: success()
+        run: npm run meta:validate -- --min-slots "${{ steps.sync.outputs.min_slots }}"
+
+      - name: Upload meta-report & snapshot artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: meta-sync-artifacts
+          retention-days: 14
+          if-no-files-found: ignore
+          path: |
+            meta-report.md
+            meta-weights.json
+            .cache/meta-sync-snapshot-*.json
+
+      - name: Publish meta-weights.json & meta-report.md to meta-data branch
+        if: success()
+        run: |
+          mkdir -p /tmp/meta-out
+          cp meta-weights.json /tmp/meta-out/meta-weights.json
+          cp meta-report.md /tmp/meta-out/meta-report.md
+          LEAGUE_NAME=$(node -p "JSON.parse(require('fs').readFileSync('/tmp/meta-out/meta-weights.json','utf8')).league")
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git reset --hard HEAD
+          rm -rf .cache
+
+          if git ls-remote --exit-code --heads origin meta-data >/dev/null 2>&1; then
+            git fetch origin meta-data:refs/remotes/origin/meta-data
+            git checkout -f -B meta-data origin/meta-data
+          else
+            git checkout --orphan meta-data
+            git rm -rf --cached . >/dev/null 2>&1 || true
+            find . -maxdepth 1 ! -name '.' ! -name '.git' -exec rm -rf {} +
+          fi
+
+          cp /tmp/meta-out/meta-weights.json ./meta-weights.json
+          cp /tmp/meta-out/meta-report.md ./meta-report.md
+          git add -f meta-weights.json meta-report.md
+
+          if git diff --cached --quiet; then
+            echo "Aucune modification détectée sur meta-weights.json / meta-report.md."
+          else
+            git commit -m "chore(meta): sync ${LEAGUE_NAME} [skip ci]"
+            git push origin meta-data
+          fi

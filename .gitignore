@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.cache/
+*.tsbuildinfo
+coverage/
+.env
+apps/overlay/src-tauri/target/
+apps/overlay/src-tauri/gen/
+

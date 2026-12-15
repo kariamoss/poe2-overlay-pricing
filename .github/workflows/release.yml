@@ -1,0 +1,125 @@
+name: Release Windows (NSIS)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Tag de release optionnel (ex. v1.0.0 ; vide = v<version>)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build & Publish Windows NSIS
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'apps/overlay/src-tauri -> target'
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Sync latest meta-weights.json from meta-data branch (if available)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          git ls-remote --exit-code --heads origin meta-data *> $null
+          if ($LASTEXITCODE -eq 0) {
+            git fetch origin meta-data:refs/remotes/origin/meta-data
+            if ($LASTEXITCODE -eq 0) {
+              cmd /c "git show origin/meta-data:meta-weights.json > meta-weights.json"
+              Write-Host "Loaded latest meta-weights.json from origin/meta-data."
+            }
+          } else {
+            Write-Host "No origin/meta-data branch found; using bundled repository meta-weights.json."
+          }
+
+      - name: Validate embedded meta-weights.json
+        run: npm run meta:validate
+
+      - name: Typecheck workspace
+        run: npm run typecheck
+
+      - name: Run Vitest suite
+        run: npm test
+
+      - name: Run Cargo tests
+        run: cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml
+
+      - name: Build Tauri NSIS installer
+        run: npm run build:release
+
+      - name: Compute SHA-256 checksums & resolve release tag
+        id: artifacts
+        shell: pwsh
+        run: |
+          $nsisDir = "apps/overlay/src-tauri/target/release/bundle/nsis"
+          $installers = Get-ChildItem -Path $nsisDir -Filter "*.exe"
+          if (-not $installers -or $installers.Count -eq 0) {
+            throw "Aucun installeur NSIS .exe trouvé dans $nsisDir"
+          }
+          $shaLines = @()
+          foreach ($exe in $installers) {
+            $hash = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $line = "$hash  $($exe.Name)"
+            $shaLines += $line
+            $shaFile = "$($exe.FullName).sha256"
+            Set-Content -Path $shaFile -Value $line -Encoding ascii
+            Write-Host "Generated checksum: $line"
+          }
+          $summaryPath = Join-Path $nsisDir "SHA256SUMS.txt"
+          Set-Content -Path $summaryPath -Value ($shaLines -join "`n") -Encoding ascii
+
+          $conf = Get-Content "apps/overlay/src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+          $tag = if ("${{ github.ref_type }}" -eq "tag") {
+            "${{ github.ref_name }}"
+          } elseif ("${{ inputs.release_tag }}".Trim()) {
+            "${{ inputs.release_tag }}".Trim()
+          } else {
+            "v$($conf.version)"
+          }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "tag=$tag"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "sha256=$($shaLines[0])"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.artifacts.outputs.tag }}
+          name: PoE2 Pricecheck ${{ steps.artifacts.outputs.tag }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          body: |
+            Installeur Windows (NSIS + WebView2 système, sans droits administrateur requis).
+
+            ### Empreinte SHA-256
+            ```
+            ${{ steps.artifacts.outputs.sha256 }}
+            ```
+          files: |
+            apps/overlay/src-tauri/target/release/bundle/nsis/*.exe
+            apps/overlay/src-tauri/target/release/bundle/nsis/*.exe.sha256
+            apps/overlay/src-tauri/target/release/bundle/nsis/SHA256SUMS.txt

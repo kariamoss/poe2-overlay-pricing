@@ -1,0 +1,638 @@
+import {
+  CurrencyRatesLoader,
+  RateLimitExceededError,
+  RateLimitGuard,
+  StatMatcher,
+  TradeClient,
+  TradeClientError,
+  TradeDataLoader,
+  buildTradeQuery,
+  estimateDirectCurrencyPrice,
+  estimatePrice,
+  parsePoE2Item,
+  rankItemMods,
+  runSearchLadder,
+  validateMetaWeights,
+  type BuildTradeQueryOptions,
+  type CurrencyRatesSnapshot,
+  type DirectCurrencyEstimate,
+  type FilterOverride,
+  type ItemRankingResult,
+  type MetaWeights,
+  type ParsedItem,
+  type PriceEstimate,
+  type SearchLadderResult,
+  type SerializedRateLimitState,
+  type TradeDataBundle,
+  type TradeIndexedOption,
+  type TradeLeague,
+  type TradePriceOption,
+  type TradeRarityOption,
+  type TradeSearchStatus,
+} from '@poe2-pricecheck/core';
+import { TauriCacheStorage } from '../adapters/tauri-cache.js';
+import { TauriHttpTransport } from '../adapters/tauri-http.js';
+import { BUNDLED_META_WEIGHTS } from './meta-weights-bundle.js';
+import {
+  DEFAULT_USER_SETTINGS,
+  loadUserSettings,
+  saveUserSettings,
+  validateRemoteMetaWeightsUrl,
+  type UserSettings,
+} from './user-settings.js';
+
+const RATE_LIMIT_CACHE_KEY = 'rate-limit-state';
+export const META_WEIGHTS_REMOTE_CACHE_KEY = 'meta-weights-remote';
+export const META_WEIGHTS_REMOTE_TTL_MS = 24 * 60 * 60 * 1000;
+
+interface RemoteMetaWeightsCacheEntry {
+  url: string;
+  weights: MetaWeights;
+}
+
+export interface RateLimitSnapshot {
+  searchUtilization: number;
+  fetchUtilization: number;
+  maxUtilization: number;
+  cooldownMs: number;
+  tiers?: ReturnType<TradeClient['getRateLimitStatus']>['tiers'];
+}
+
+export interface ReadyEngineSnapshot {
+  league: string;
+  leagues: TradeLeague[];
+  rates: CurrencyRatesSnapshot;
+  staticData: TradeDataBundle['static'];
+  statsCount: number;
+  lastSyncedAt: number;
+  settings: UserSettings;
+  activeMetaWeights: MetaWeights;
+  rateLimit: RateLimitSnapshot;
+}
+
+export interface InteractiveSearchParams {
+  status?: TradeSearchStatus;
+  priceOption?: TradePriceOption;
+  indexed?: TradeIndexedOption;
+  fuzzyPct?: number;
+  rarityOption?: TradeRarityOption;
+  overrides?: FilterOverride[];
+  forceSearch?: boolean;
+  maxRequiredLevel?: number | boolean;
+}
+
+export interface SearchErrorInfo {
+  title: string;
+  detail: string;
+  isRateLimit: boolean;
+  retryAfterSeconds?: number;
+}
+
+export interface PricecheckOutcome {
+  item: ParsedItem;
+  ranking: ItemRankingResult;
+  ladder: SearchLadderResult;
+  league: string;
+  rates: CurrencyRatesSnapshot;
+  staticData: TradeDataBundle['static'];
+  estimate?: PriceEstimate;
+  directEstimate?: DirectCurrencyEstimate;
+  searchError?: SearchErrorInfo;
+  elapsedMs: number;
+  searchParams: {
+    status: TradeSearchStatus;
+    priceOption: TradePriceOption;
+    indexed: TradeIndexedOption;
+    fuzzyPct: number;
+    forceSearch: boolean;
+    rarityOption?: TradeRarityOption;
+  };
+  rateLimit: RateLimitSnapshot;
+}
+
+function formatTradeSearchError(err: unknown): SearchErrorInfo {
+  if (err instanceof RateLimitExceededError) {
+    const secs = Math.max(1, Math.ceil(err.retryAfterMs / 1000));
+    return {
+      title: `Limite Trade2 atteinte (${secs} s)`,
+      detail: `Requête bloquée localement pour éviter un bannissement GGG (${err.policy}). Réessayez après le compte à rebours.`,
+      isRateLimit: true,
+      retryAfterSeconds: secs,
+    };
+  }
+  if (err instanceof TradeClientError) {
+    const isRateLimit = err.status === 429;
+    return {
+      title: isRateLimit ? 'Rate-limit GGG (HTTP 429)' : `Erreur API Trade2 (HTTP ${err.status ?? '?'})`,
+      detail: err.message,
+      isRateLimit,
+    };
+  }
+  if (err instanceof Error) {
+    return {
+      title: 'Erreur réseau Trade2',
+      detail: err.message,
+      isRateLimit: false,
+    };
+  }
+  return {
+    title: 'Erreur réseau Trade2',
+    detail: String(err),
+    isRateLimit: false,
+  };
+}
+
+function selectActiveLeague(leagues: TradeLeague[], preferredId?: string): string {
+  if (preferredId) {
+    const match = leagues.find((l) => l.id === preferredId);
+    if (match) {
+      return match.id;
+    }
+  }
+  const preferred = leagues.find(
+    (l) => !l.id.startsWith('HC ') && l.id !== 'Standard' && l.id !== 'Hardcore',
+  );
+  return preferred?.id ?? leagues[0]?.id ?? 'Standard';
+}
+
+export class OverlayPricecheckService {
+  private readonly transport = new TauriHttpTransport();
+  private readonly cache = new TauriCacheStorage();
+  private readonly rateLimiter = new RateLimitGuard();
+  private readonly tradeLoader: TradeDataLoader;
+  private tradeClient: TradeClient;
+
+  private tradeData: TradeDataBundle | null = null;
+  private statMatcher: StatMatcher | null = null;
+  private rates: CurrencyRatesSnapshot | null = null;
+  private activeLeague = 'Standard';
+  private settings: UserSettings = { ...DEFAULT_USER_SETTINGS };
+  private settingsLoaded = false;
+  private initPromise: Promise<ReadyEngineSnapshot> | null = null;
+  private rateLimitLoaded = false;
+  private remoteMetaWeights: MetaWeights | null = null;
+  private remoteMetaLoaded = false;
+  private metaWeightsListeners = new Set<(weights: MetaWeights) => void>();
+
+  constructor() {
+    this.tradeLoader = new TradeDataLoader({
+      transport: this.transport,
+      cache: this.cache,
+      rateLimiter: this.rateLimiter,
+    });
+    this.tradeClient = this.createTradeClient(undefined);
+  }
+
+  private createTradeClient(sessionCookie: string | undefined): TradeClient {
+    const opts: ConstructorParameters<typeof TradeClient>[0] = {
+      transport: this.transport,
+      rateLimiter: this.rateLimiter,
+    };
+    if (sessionCookie) {
+      opts.sessionCookie = sessionCookie;
+    }
+    return new TradeClient(opts);
+  }
+
+  getSettings(): UserSettings {
+    return this.settings;
+  }
+
+  getActiveMetaWeights(): MetaWeights {
+    return this.settings.customMetaWeights ?? this.remoteMetaWeights ?? BUNDLED_META_WEIGHTS;
+  }
+
+  subscribeMetaWeightsChange(listener: (weights: MetaWeights) => void): () => void {
+    this.metaWeightsListeners.add(listener);
+    return () => {
+      this.metaWeightsListeners.delete(listener);
+    };
+  }
+
+  private notifyMetaWeightsChanged(): void {
+    const active = this.getActiveMetaWeights();
+    for (const listener of this.metaWeightsListeners) {
+      listener(active);
+    }
+  }
+
+  getRateLimitSnapshot(): RateLimitSnapshot {
+    return this.tradeClient.getRateLimitStatus();
+  }
+
+  private async loadRemoteMetaWeightsCacheAndMaybeSync(forceBackground = false): Promise<void> {
+    const configuredUrl = this.settings.remoteMetaWeightsUrl?.trim();
+
+    if (!this.remoteMetaLoaded) {
+      this.remoteMetaLoaded = true;
+      try {
+        const entry = await this.cache.get<RemoteMetaWeightsCacheEntry>(META_WEIGHTS_REMOTE_CACHE_KEY);
+        if (entry?.data) {
+          const validated = validateMetaWeights(entry.data.weights);
+          if (validated.ok && (!configuredUrl || entry.data.url === configuredUrl)) {
+            this.remoteMetaWeights = validated.weights;
+          }
+        }
+      } catch {
+        // Ignore corrupted remote cache and fall back cleanly
+      }
+    }
+
+    if (!configuredUrl) {
+      if (this.remoteMetaWeights !== null) {
+        this.remoteMetaWeights = null;
+        this.notifyMetaWeightsChanged();
+      }
+      return;
+    }
+
+    let needsRefresh = forceBackground;
+    if (!needsRefresh) {
+      try {
+        const entry = await this.cache.get<RemoteMetaWeightsCacheEntry>(META_WEIGHTS_REMOTE_CACHE_KEY);
+        if (
+          !entry?.data ||
+          entry.data.url !== configuredUrl ||
+          Date.now() - entry.fetchedAt > META_WEIGHTS_REMOTE_TTL_MS
+        ) {
+          needsRefresh = true;
+        } else {
+          const validated = validateMetaWeights(entry.data.weights);
+          if (!validated.ok) {
+            needsRefresh = true;
+          }
+        }
+      } catch {
+        needsRefresh = true;
+      }
+    }
+
+    if (needsRefresh) {
+      void this.refreshRemoteMetaWeights(configuredUrl).catch(() => {
+        // Silent background fallback to cached weights or DEFAULT_META_WEIGHTS
+      });
+    }
+  }
+
+  async refreshRemoteMetaWeights(
+    rawUrl: string,
+  ): Promise<{ ok: true; weights: MetaWeights } | { ok: false; error: string }> {
+    const urlCheck = validateRemoteMetaWeightsUrl(rawUrl);
+    if (!urlCheck.ok) {
+      return urlCheck;
+    }
+
+    try {
+      const response = await this.transport.request({
+        method: 'GET',
+        url: urlCheck.url,
+        headers: { accept: 'application/json' },
+        timeoutMs: 12_000,
+      });
+
+      if (response.status < 200 || response.status >= 300) {
+        return {
+          ok: false,
+          error: `Échec du téléchargement (HTTP ${response.status}).`,
+        };
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(response.body);
+      } catch (err) {
+        return {
+          ok: false,
+          error: `JSON distant invalide : ${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+
+      const validated = validateMetaWeights(parsed);
+      if (!validated.ok) {
+        return { ok: false, error: validated.error };
+      }
+
+      this.remoteMetaWeights = validated.weights;
+      this.remoteMetaLoaded = true;
+      await this.cache.set<RemoteMetaWeightsCacheEntry>(META_WEIGHTS_REMOTE_CACHE_KEY, {
+        data: {
+          url: urlCheck.url,
+          weights: validated.weights,
+        },
+        fetchedAt: Date.now(),
+      });
+      this.notifyMetaWeightsChanged();
+      return { ok: true, weights: validated.weights };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  private async ensureSettingsLoaded(): Promise<UserSettings> {
+    if (!this.settingsLoaded) {
+      this.settingsLoaded = true;
+      this.settings = await loadUserSettings(this.cache);
+      this.tradeClient = this.createTradeClient(this.settings.poeSessId);
+    }
+    return this.settings;
+  }
+
+  private async loadRateLimitStateOnce(): Promise<void> {
+    if (this.rateLimitLoaded) {
+      return;
+    }
+    this.rateLimitLoaded = true;
+    try {
+      const entry = await this.cache.get<SerializedRateLimitState>(RATE_LIMIT_CACHE_KEY);
+      if (entry?.data) {
+        this.rateLimiter.importState(entry.data);
+      }
+    } catch {
+      // Ignore corrupted state and start with clean rate-limit buckets.
+    }
+  }
+
+  private async persistRateLimitState(): Promise<void> {
+    try {
+      await this.cache.set<SerializedRateLimitState>(RATE_LIMIT_CACHE_KEY, {
+        data: this.rateLimiter.exportState(),
+        fetchedAt: Date.now(),
+      });
+    } catch {
+      // Best-effort persistence.
+    }
+  }
+
+  private async loadRatesForLeague(
+    league: string,
+    bundle: TradeDataBundle,
+    forceRefresh: boolean,
+  ): Promise<CurrencyRatesSnapshot> {
+    const ratesLoader = new CurrencyRatesLoader({
+      transport: this.transport,
+      cache: this.cache,
+      rateLimiter: this.rateLimiter,
+      staticData: bundle.static,
+    });
+
+    let rates = await ratesLoader.loadRates(league, {
+      forceRefresh,
+      staticData: bundle.static,
+    });
+
+    if (
+      !forceRefresh &&
+      rates.source === 'cache' &&
+      (Object.keys(rates.ratesInExalted).length <= 3 || !rates.sparklines)
+    ) {
+      rates = await ratesLoader.loadRates(league, {
+        forceRefresh: true,
+        staticData: bundle.static,
+      });
+    }
+
+    return rates;
+  }
+
+  async initialize(forceRefresh = false): Promise<ReadyEngineSnapshot> {
+    if (!forceRefresh && this.initPromise) {
+      return this.initPromise;
+    }
+
+    const run = async (): Promise<ReadyEngineSnapshot> => {
+      await this.ensureSettingsLoaded();
+      await this.loadRateLimitStateOnce();
+      await this.loadRemoteMetaWeightsCacheAndMaybeSync(forceRefresh);
+      try {
+        const tradeRes = await this.tradeLoader.loadAll({ forceRefresh });
+        const bundle = tradeRes.data;
+        const activeLeague = selectActiveLeague(bundle.leagues, this.settings.league);
+        const rates = await this.loadRatesForLeague(activeLeague, bundle, forceRefresh);
+
+        this.tradeData = bundle;
+        this.statMatcher = new StatMatcher(bundle.stats);
+        this.activeLeague = activeLeague;
+        this.rates = rates;
+
+        const statsCount = bundle.stats.reduce((sum, cat) => sum + cat.entries.length, 0);
+        return {
+          league: activeLeague,
+          leagues: bundle.leagues,
+          rates,
+          staticData: bundle.static,
+          statsCount,
+          lastSyncedAt: Date.now(),
+          settings: this.settings,
+          activeMetaWeights: this.getActiveMetaWeights(),
+          rateLimit: this.getRateLimitSnapshot(),
+        };
+      } finally {
+        await this.persistRateLimitState();
+      }
+    };
+
+    const promise = run();
+    this.initPromise = promise;
+    try {
+      return await promise;
+    } catch (err) {
+      if (this.initPromise === promise) {
+        this.initPromise = null;
+      }
+      throw err;
+    }
+  }
+
+  async updateSettings(
+    next: UserSettings,
+  ): Promise<{ settings: UserSettings; snapshot?: ReadyEngineSnapshot }> {
+    const prevSess = this.settings.poeSessId;
+    const prevLeague = this.activeLeague;
+    const prevRemoteUrl = this.settings.remoteMetaWeightsUrl;
+
+    const saved = await saveUserSettings(this.cache, next);
+    this.settings = saved;
+    this.settingsLoaded = true;
+
+    if (saved.poeSessId !== prevSess) {
+      this.tradeClient = this.createTradeClient(saved.poeSessId);
+    }
+
+    if (saved.remoteMetaWeightsUrl !== prevRemoteUrl) {
+      await this.loadRemoteMetaWeightsCacheAndMaybeSync(Boolean(saved.remoteMetaWeightsUrl));
+    }
+    this.notifyMetaWeightsChanged();
+
+    if (this.tradeData) {
+      const targetLeague = selectActiveLeague(this.tradeData.leagues, saved.league);
+      if (targetLeague !== prevLeague || !this.rates) {
+        this.tradeClient.clearSearchCache();
+        const rates = await this.loadRatesForLeague(targetLeague, this.tradeData, false);
+        this.activeLeague = targetLeague;
+        this.rates = rates;
+      }
+
+      const statsCount = this.tradeData.stats.reduce((sum, cat) => sum + cat.entries.length, 0);
+      return {
+        settings: saved,
+        snapshot: {
+          league: this.activeLeague,
+          leagues: this.tradeData.leagues,
+          rates: this.rates,
+          staticData: this.tradeData.static,
+          statsCount,
+          lastSyncedAt: Date.now(),
+          settings: saved,
+          activeMetaWeights: this.getActiveMetaWeights(),
+          rateLimit: this.getRateLimitSnapshot(),
+        },
+      };
+    }
+
+    return { settings: saved };
+  }
+
+  rerankItem(item: ParsedItem): ItemRankingResult {
+    return rankItemMods(item, { metaWeights: this.getActiveMetaWeights() });
+  }
+
+  async priceItem(
+    rawText: string,
+    params: InteractiveSearchParams = {},
+  ): Promise<PricecheckOutcome> {
+    if (!this.tradeData || !this.statMatcher || !this.rates) {
+      await this.initialize(false);
+    }
+
+    const statMatcher = this.statMatcher;
+    if (!statMatcher) {
+      throw new Error('Les caches Trade2 ne sont pas encore initialisés.');
+    }
+
+    const item = parsePoE2Item(rawText, statMatcher);
+    const ranking = this.rerankItem(item);
+    return this.repriceItem(item, ranking, params);
+  }
+
+  async repriceItem(
+    item: ParsedItem,
+    ranking: ItemRankingResult,
+    params: InteractiveSearchParams = {},
+  ): Promise<PricecheckOutcome> {
+    const startedAt = performance.now();
+
+    if (!this.tradeData || !this.statMatcher || !this.rates) {
+      await this.initialize(false);
+    }
+
+    const tradeData = this.tradeData;
+    const rates = this.rates;
+    if (!tradeData || !rates) {
+      throw new Error('Les caches Trade2 ne sont pas encore initialisés.');
+    }
+
+    const status: TradeSearchStatus = params.status ?? this.settings.defaultStatus;
+    const priceOption: TradePriceOption = params.priceOption ?? this.settings.defaultPriceOption;
+    const indexed: TradeIndexedOption = params.indexed ?? this.settings.defaultIndexed;
+    const fuzzyPct = params.fuzzyPct ?? this.settings.defaultFuzzyPct;
+    const forceSearch = params.forceSearch ?? false;
+
+    const queryOptions: BuildTradeQueryOptions = {
+      status,
+      priceOption,
+      indexed,
+      fuzzyPct,
+      forceSearch,
+      tradeStats: tradeData.stats,
+      tradeItems: tradeData.items,
+    };
+    if (params.rarityOption !== undefined) {
+      queryOptions.rarityOption = params.rarityOption;
+    }
+    if (params.overrides !== undefined) {
+      queryOptions.overrides = params.overrides;
+    }
+    if (params.maxRequiredLevel !== undefined) {
+      queryOptions.maxRequiredLevel = params.maxRequiredLevel;
+    }
+
+    try {
+      let ladder: SearchLadderResult;
+      let searchError: SearchErrorInfo | undefined;
+
+      try {
+        ladder = await runSearchLadder({
+          item,
+          ranking,
+          league: this.activeLeague,
+          client: this.tradeClient,
+          queryOptions,
+        });
+      } catch (err) {
+        const fallbackBuilt = buildTradeQuery(item, ranking, {
+          ...queryOptions,
+          allowWeight2: false,
+        });
+        ladder = {
+          mode: fallbackBuilt.mode,
+          status,
+          listings: [],
+          totalHits: 0,
+          ladderStep: 1,
+          appliedFilters: fallbackBuilt.appliedFilters,
+        };
+        searchError = formatTradeSearchError(err);
+      }
+
+      const baseOutcome: PricecheckOutcome = {
+        item,
+        ranking,
+        ladder,
+        league: this.activeLeague,
+        rates,
+        staticData: tradeData.static,
+        elapsedMs: Math.round(performance.now() - startedAt),
+        searchParams: {
+          status,
+          priceOption,
+          indexed,
+          fuzzyPct,
+          forceSearch,
+          ...(params.rarityOption !== undefined ? { rarityOption: params.rarityOption } : {}),
+        },
+        rateLimit: this.getRateLimitSnapshot(),
+        ...(searchError !== undefined ? { searchError } : {}),
+      };
+
+      if (ladder.mode === 'direct-currency') {
+        baseOutcome.directEstimate = estimateDirectCurrencyPrice(
+          item,
+          rates,
+          tradeData.static,
+        );
+        return baseOutcome;
+      }
+
+      if (searchError === undefined) {
+        baseOutcome.estimate = estimatePrice(ladder.listings, rates, {
+          item,
+          status: ladder.status,
+          totalHits: ladder.totalHits,
+          ladderStep: ladder.ladderStep,
+          appliedFilters: ladder.appliedFilters,
+          ranking,
+          staticData: tradeData.static,
+        });
+      }
+
+      return baseOutcome;
+    } finally {
+      await this.persistRateLimitState();
+    }
+  }
+}
+
+export const pricecheckService = new OverlayPricecheckService();

@@ -1,0 +1,1090 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl WindowRect {
+    pub fn width(self) -> i32 {
+        (self.right - self.left).max(0)
+    }
+
+    pub fn height(self) -> i32 {
+        (self.bottom - self.top).max(0)
+    }
+
+    pub fn intersect(self, other: WindowRect) -> Option<WindowRect> {
+        let left = self.left.max(other.left);
+        let top = self.top.max(other.top);
+        let right = self.right.min(other.right);
+        let bottom = self.bottom.min(other.bottom);
+        if right > left && bottom > top {
+            Some(WindowRect {
+                left,
+                top,
+                right,
+                bottom,
+            })
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForegroundPoeInfo {
+    pub is_poe2: bool,
+    pub hwnd: isize,
+    pub class_name: String,
+    pub title: String,
+    pub game_rect: WindowRect,
+    pub cursor_x: i32,
+    pub cursor_y: i32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElevationStatus {
+    pub overlay_elevated: bool,
+    pub poe_found: bool,
+    pub poe_elevated: Option<bool>,
+    pub mismatch: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureItemResult {
+    pub ok: bool,
+    pub raw_text: String,
+    pub cursor_x: i32,
+    pub cursor_y: i32,
+    pub game_rect: Option<WindowRect>,
+    pub poe_hwnd: Option<isize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Pure helper matching Path of Exile 2 window identity by Win32 class or title.
+pub fn is_poe2_window_identity(class_name: &str, title: &str) -> bool {
+    class_name.eq_ignore_ascii_case("POEWindowClass")
+        || title.to_ascii_lowercase().contains("path of exile 2")
+}
+
+/// Pure helper preventing immediate hide caused by focus flicker right after `show()`.
+pub fn should_hide_on_focus_loss(last_shown_elapsed_ms: Option<u128>, guard_ms: u128) -> bool {
+    match last_shown_elapsed_ms {
+        Some(elapsed) => elapsed >= guard_ms,
+        None => true,
+    }
+}
+
+/// Pure helper checking whether the overlay should hide on focus loss, taking Pin mode into account.
+pub fn should_hide_on_focus_loss_with_pin(
+    is_pinned: bool,
+    last_shown_elapsed_ms: Option<u128>,
+    guard_ms: u128,
+) -> bool {
+    if is_pinned {
+        return false;
+    }
+    should_hide_on_focus_loss(last_shown_elapsed_ms, guard_ms)
+}
+
+/// Computes a clamped physical screen position `(x, y)` for the overlay near the cursor,
+/// staying inside the visible game/monitor bounds with a small margin.
+pub fn compute_overlay_position(
+    cursor_x: i32,
+    cursor_y: i32,
+    overlay_w: i32,
+    overlay_h: i32,
+    game_rect: Option<WindowRect>,
+    monitor_rect: Option<WindowRect>,
+) -> (i32, i32) {
+    const OFFSET_X: i32 = 22;
+    const OFFSET_Y: i32 = -28;
+    const MARGIN: i32 = 12;
+
+    let bounds = match (game_rect, monitor_rect) {
+        (Some(g), Some(m)) => {
+            if let Some(inter) = g.intersect(m) {
+                if inter.width() >= overlay_w + MARGIN * 2
+                    && inter.height() >= overlay_h + MARGIN * 2
+                {
+                    inter
+                } else {
+                    m
+                }
+            } else {
+                m
+            }
+        }
+        (Some(g), None) => g,
+        (None, Some(m)) => m,
+        (None, None) => WindowRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        },
+    };
+
+    let min_x = bounds.left + MARGIN;
+    let max_x = (bounds.right - overlay_w - MARGIN).max(min_x);
+    let min_y = bounds.top + MARGIN;
+    let max_y = (bounds.bottom - overlay_h - MARGIN).max(min_y);
+
+    // Prefer opening to the right of the cursor; flip to the left if not enough space.
+    let preferred_x = if cursor_x + OFFSET_X + overlay_w + MARGIN <= bounds.right {
+        cursor_x + OFFSET_X
+    } else if cursor_x - OFFSET_X - overlay_w >= bounds.left + MARGIN {
+        cursor_x - OFFSET_X - overlay_w
+    } else {
+        cursor_x + OFFSET_X
+    };
+    let preferred_y = cursor_y + OFFSET_Y;
+
+    (
+        preferred_x.clamp(min_x, max_x),
+        preferred_y.clamp(min_y, max_y),
+    )
+}
+
+/// Pure helper checking whether `(x, y)` lies within a non-minimized `WindowRect`.
+pub fn rect_contains_point(rect: WindowRect, x: i32, y: i32) -> bool {
+    rect.width() > 0
+        && rect.height() > 0
+        && rect.left > -16_000
+        && rect.top > -16_000
+        && x >= rect.left
+        && x < rect.right
+        && y >= rect.top
+        && y < rect.bottom
+}
+
+/// Pure helper deciding whether `Alt+E` should trigger item capture.
+/// Triggers when PoE2 is foreground, OR when PoE2 exists and either the overlay
+/// is currently open/active or the cursor is hovering inside PoE2's window.
+pub fn should_trigger_alt_e(
+    poe_is_foreground: bool,
+    overlay_is_active: bool,
+    poe_rect: Option<WindowRect>,
+    cursor_x: i32,
+    cursor_y: i32,
+) -> bool {
+    if poe_is_foreground {
+        return true;
+    }
+    let Some(rect) = poe_rect else {
+        return false;
+    };
+    if overlay_is_active && rect.width() > 0 && rect.height() > 0 && rect.left > -16_000 {
+        return true;
+    }
+    rect_contains_point(rect, cursor_x, cursor_y)
+}
+
+/// Clamps an existing `(x, y)` overlay position after resizing to `(width, height)` so
+/// the window never overflows off the bottom or right edge of `bounds`.
+pub fn clamp_overlay_position_to_bounds(
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    bounds: WindowRect,
+) -> (i32, i32) {
+    const MARGIN: i32 = 12;
+    let min_x = bounds.left + MARGIN;
+    let max_x = (bounds.right - width - MARGIN).max(min_x);
+    let min_y = bounds.top + MARGIN;
+    let max_y = (bounds.bottom - height - MARGIN).max(min_y);
+    (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
+}
+
+#[cfg(windows)]
+mod imp {
+    use super::*;
+    use std::ffi::c_void;
+    use std::mem::{size_of, zeroed};
+    use std::ptr::copy_nonoverlapping;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, GlobalFree, ERROR_ACCESS_DENIED, HANDLE, HGLOBAL, HWND, POINT,
+        RECT,
+    };
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+        IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    use windows::Win32::System::Threading::{
+        AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD,
+        KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_C,
+        VK_E, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowRect,
+        GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+        SetForegroundWindow,
+    };
+
+    const KEY_RELEASE_TIMEOUT_MS: u64 = 400;
+    const KEY_RELEASE_POLL_MS: u64 = 10;
+    const CLIPBOARD_POLL_TIMEOUT_MS: u64 = 250;
+    const CLIPBOARD_POLL_INTERVAL_MS: u64 = 15;
+
+    struct OwnedHandle(HANDLE);
+
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    struct ClipboardGuard;
+
+    impl ClipboardGuard {
+        fn open() -> Result<Self, String> {
+            for _ in 0..8 {
+                let opened = unsafe { OpenClipboard(HWND(std::ptr::null_mut())) };
+                if opened.is_ok() {
+                    return Ok(Self);
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err("Impossible d'ouvrir le presse-papiers Windows (occupé par un autre processus).".to_string())
+        }
+    }
+
+    impl Drop for ClipboardGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseClipboard();
+            }
+        }
+    }
+
+    struct KeyPressGuard {
+        pressed_keys: Vec<VIRTUAL_KEY>,
+    }
+
+    impl KeyPressGuard {
+        fn new() -> Self {
+            Self {
+                pressed_keys: Vec::with_capacity(4),
+            }
+        }
+
+        fn press(&mut self, vk: VIRTUAL_KEY) -> Result<(), String> {
+            send_key_event(vk, false)?;
+            self.pressed_keys.push(vk);
+            Ok(())
+        }
+
+        fn release(&mut self, vk: VIRTUAL_KEY) {
+            if let Some(pos) = self.pressed_keys.iter().rposition(|&k| k == vk) {
+                self.pressed_keys.remove(pos);
+            }
+            let _ = send_key_event(vk, true);
+        }
+    }
+
+    impl Drop for KeyPressGuard {
+        fn drop(&mut self) {
+            while let Some(vk) = self.pressed_keys.pop() {
+                let _ = send_key_event(vk, true);
+            }
+        }
+    }
+
+    fn is_key_down(vk: VIRTUAL_KEY) -> bool {
+        let state = unsafe { GetAsyncKeyState(vk.0 as i32) };
+        (state as u16 & 0x8000) != 0
+    }
+
+    fn send_key_event(vk: VIRTUAL_KEY, key_up: bool) -> Result<(), String> {
+        let scan = unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) } as u16;
+        let flags = if key_up {
+            KEYEVENTF_KEYUP
+        } else {
+            KEYBD_EVENT_FLAGS(0)
+        };
+        let input = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: scan,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        let sent = unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+        if sent != 1 {
+            return Err(format!(
+                "SendInput a échoué (possible blocage UIPI/UAC) pour la touche 0x{:02X}.",
+                vk.0
+            ));
+        }
+        Ok(())
+    }
+
+    fn get_window_class_name(hwnd: HWND) -> String {
+        let mut buf = [0u16; 256];
+        let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+        if len > 0 {
+            String::from_utf16_lossy(&buf[..len as usize])
+        } else {
+            String::new()
+        }
+    }
+
+    fn get_window_title(hwnd: HWND) -> String {
+        let mut buf = [0u16; 512];
+        let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
+        if len > 0 {
+            String::from_utf16_lossy(&buf[..len as usize])
+        } else {
+            String::new()
+        }
+    }
+
+    fn rect_from_win32(rect: RECT) -> WindowRect {
+        WindowRect {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        }
+    }
+
+    pub fn get_cursor_pos() -> (i32, i32) {
+        let mut pt = POINT { x: 0, y: 0 };
+        unsafe {
+            let _ = GetCursorPos(&mut pt);
+        }
+        (pt.x, pt.y)
+    }
+
+    pub fn get_monitor_work_area(x: i32, y: i32) -> Option<WindowRect> {
+        unsafe {
+            let hmonitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+            if hmonitor.is_invalid() {
+                return None;
+            }
+            let mut info: MONITORINFO = zeroed();
+            info.cbSize = size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(hmonitor, &mut info).as_bool() {
+                Some(rect_from_win32(info.rcWork))
+            } else {
+                None
+            }
+        }
+    }
+
+    pub fn get_foreground_poe_info() -> Option<ForegroundPoeInfo> {
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let class_name = get_window_class_name(hwnd);
+        let title = get_window_title(hwnd);
+        let is_poe2 = is_poe2_window_identity(&class_name, &title);
+
+        let mut rect = RECT::default();
+        let _ = unsafe { GetWindowRect(hwnd, &mut rect) };
+        let (cursor_x, cursor_y) = get_cursor_pos();
+
+        Some(ForegroundPoeInfo {
+            is_poe2,
+            hwnd: hwnd.0 as isize,
+            class_name,
+            title,
+            game_rect: rect_from_win32(rect),
+            cursor_x,
+            cursor_y,
+        })
+    }
+
+    fn query_token_elevation(process_handle: HANDLE) -> Result<bool, u32> {
+        let mut raw_token = HANDLE::default();
+        unsafe {
+            if OpenProcessToken(process_handle, TOKEN_QUERY, &mut raw_token).is_err() {
+                return Err(GetLastError().0);
+            }
+        }
+        let token = OwnedHandle(raw_token);
+        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut return_len = 0u32;
+        unsafe {
+            if GetTokenInformation(
+                token.0,
+                TokenElevation,
+                Some(&mut elevation as *mut TOKEN_ELEVATION as *mut c_void),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut return_len,
+            )
+            .is_err()
+            {
+                return Err(GetLastError().0);
+            }
+        }
+        Ok(elevation.TokenIsElevated != 0)
+    }
+
+    fn find_poe2_hwnd() -> Option<HWND> {
+        if let Some(fg) = get_foreground_poe_info() {
+            if fg.is_poe2 {
+                return Some(HWND(fg.hwnd as *mut c_void));
+            }
+        }
+        unsafe {
+            if let Ok(hwnd) = FindWindowW(w!("POEWindowClass"), PCWSTR::null()) {
+                if !hwnd.0.is_null() {
+                    return Some(hwnd);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn find_poe2_window_info(preferred_hwnd: Option<isize>) -> Option<ForegroundPoeInfo> {
+        if let Some(fg) = get_foreground_poe_info() {
+            if fg.is_poe2 {
+                return Some(fg);
+            }
+        }
+
+        let mut candidate: Option<HWND> = None;
+        if let Some(raw) = preferred_hwnd {
+            if raw != 0 {
+                let h = HWND(raw as *mut c_void);
+                if unsafe { IsWindow(h).as_bool() } {
+                    let cls = get_window_class_name(h);
+                    let title = get_window_title(h);
+                    if is_poe2_window_identity(&cls, &title) {
+                        candidate = Some(h);
+                    }
+                }
+            }
+        }
+
+        let hwnd = candidate.or_else(find_poe2_hwnd)?;
+        unsafe {
+            if !IsWindow(hwnd).as_bool()
+                || !IsWindowVisible(hwnd).as_bool()
+                || IsIconic(hwnd).as_bool()
+            {
+                return None;
+            }
+        }
+
+        let class_name = get_window_class_name(hwnd);
+        let title = get_window_title(hwnd);
+        let mut rect = RECT::default();
+        let _ = unsafe { GetWindowRect(hwnd, &mut rect) };
+        let (cursor_x, cursor_y) = get_cursor_pos();
+
+        Some(ForegroundPoeInfo {
+            is_poe2: false,
+            hwnd: hwnd.0 as isize,
+            class_name,
+            title,
+            game_rect: rect_from_win32(rect),
+            cursor_x,
+            cursor_y,
+        })
+    }
+
+    pub fn check_elevation_mismatch() -> ElevationStatus {
+        let overlay_elevated = unsafe { query_token_elevation(GetCurrentProcess()).unwrap_or(false) };
+
+        let Some(poe_hwnd) = find_poe2_hwnd() else {
+            return ElevationStatus {
+                overlay_elevated,
+                poe_found: false,
+                poe_elevated: None,
+                mismatch: false,
+                message: None,
+            };
+        };
+
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(poe_hwnd, Some(&mut pid));
+        }
+        if pid == 0 {
+            return ElevationStatus {
+                overlay_elevated,
+                poe_found: true,
+                poe_elevated: None,
+                mismatch: false,
+                message: None,
+            };
+        }
+
+        let proc_res = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) };
+        match proc_res {
+            Ok(raw_proc) => {
+                let proc = OwnedHandle(raw_proc);
+                match query_token_elevation(proc.0) {
+                    Ok(poe_elevated) => {
+                        let mismatch = poe_elevated && !overlay_elevated;
+                        let message = if mismatch {
+                            Some(
+                                "Path of Exile 2 tourne en administrateur alors que l'overlay tourne en utilisateur standard. Windows (UIPI) risque de bloquer Alt+E / SendInput : relancez PoE2 en utilisateur standard ou l'overlay en administrateur.".to_string()
+                            )
+                        } else {
+                            None
+                        };
+                        ElevationStatus {
+                            overlay_elevated,
+                            poe_found: true,
+                            poe_elevated: Some(poe_elevated),
+                            mismatch,
+                            message,
+                        }
+                    }
+                    Err(err_code) => {
+                        let mismatch = !overlay_elevated && err_code == ERROR_ACCESS_DENIED.0;
+                        let message = if mismatch {
+                            Some(
+                                "Accès refusé au jeton de Path of Exile 2 (possible exécution en administrateur / UIPI). Si Alt+E échoue, relancez l'overlay avec le même niveau de privilèges que PoE2.".to_string()
+                            )
+                        } else {
+                            None
+                        };
+                        ElevationStatus {
+                            overlay_elevated,
+                            poe_found: true,
+                            poe_elevated: None,
+                            mismatch,
+                            message,
+                        }
+                    }
+                }
+            }
+            Err(_) => {
+                let err_code = unsafe { GetLastError().0 };
+                let mismatch = !overlay_elevated && err_code == ERROR_ACCESS_DENIED.0;
+                let message = if mismatch {
+                    Some(
+                        "Impossible d'inspecter le processus Path of Exile 2 (accès refusé — probable mismatch UAC/administrateur).".to_string()
+                    )
+                } else {
+                    None
+                };
+                ElevationStatus {
+                    overlay_elevated,
+                    poe_found: true,
+                    poe_elevated: None,
+                    mismatch,
+                    message,
+                }
+            }
+        }
+    }
+
+    fn read_clipboard_unicode_locked() -> Option<String> {
+        unsafe {
+            if IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_err() {
+                return None;
+            }
+            let handle = GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?;
+            if handle.0.is_null() {
+                return None;
+            }
+            let hglobal = HGLOBAL(handle.0);
+            let ptr = GlobalLock(hglobal) as *const u16;
+            if ptr.is_null() {
+                return None;
+            }
+            let mut len = 0usize;
+            while *ptr.add(len) != 0 {
+                len += 1;
+                if len > 2_000_000 {
+                    break;
+                }
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            let text = String::from_utf16_lossy(slice);
+            let _ = GlobalUnlock(hglobal);
+            Some(text)
+        }
+    }
+
+    fn write_clipboard_unicode_locked(text: &str) -> Result<(), String> {
+        unsafe {
+            EmptyClipboard().map_err(|e| format!("EmptyClipboard a échoué: {e}"))?;
+            let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+            let byte_len = wide.len() * size_of::<u16>();
+            let hglobal = GlobalAlloc(GMEM_MOVEABLE, byte_len)
+                .map_err(|e| format!("GlobalAlloc a échoué: {e}"))?;
+            let dst = GlobalLock(hglobal) as *mut u16;
+            if dst.is_null() {
+                let _ = GlobalFree(hglobal);
+                return Err("GlobalLock a échoué.".to_string());
+            }
+            copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+            let _ = GlobalUnlock(hglobal);
+
+            if SetClipboardData(CF_UNICODETEXT.0 as u32, HANDLE(hglobal.0)).is_err() {
+                let _ = GlobalFree(hglobal);
+                return Err("SetClipboardData a échoué.".to_string());
+            }
+            Ok(())
+        }
+    }
+
+    pub fn read_clipboard_text() -> Result<Option<String>, String> {
+        let _guard = ClipboardGuard::open()?;
+        Ok(read_clipboard_unicode_locked())
+    }
+
+    pub fn write_clipboard_text(text: &str) -> Result<(), String> {
+        let _guard = ClipboardGuard::open()?;
+        write_clipboard_unicode_locked(text)
+    }
+
+    fn restore_clipboard(saved: Option<&str>) {
+        if let Ok(_guard) = ClipboardGuard::open() {
+            match saved {
+                Some(prev) => {
+                    let _ = write_clipboard_unicode_locked(prev);
+                }
+                None => unsafe {
+                    let _ = EmptyClipboard();
+                },
+            }
+        }
+    }
+
+    fn wait_for_conflicting_keys_release() {
+        let deadline = Instant::now() + Duration::from_millis(KEY_RELEASE_TIMEOUT_MS);
+        while Instant::now() < deadline {
+            let conflicting_down = is_key_down(VK_E)
+                || is_key_down(VK_LCONTROL)
+                || is_key_down(VK_RCONTROL)
+                || is_key_down(VK_LMENU)
+                || is_key_down(VK_RMENU)
+                || is_key_down(VK_LSHIFT)
+                || is_key_down(VK_RSHIFT);
+            if !conflicting_down {
+                break;
+            }
+            thread::sleep(Duration::from_millis(KEY_RELEASE_POLL_MS));
+        }
+    }
+
+    fn send_ctrl_alt_c() -> Result<(), String> {
+        let ctrl_already_down = is_key_down(VK_LCONTROL) || is_key_down(VK_RCONTROL);
+        let alt_already_down = is_key_down(VK_LMENU) || is_key_down(VK_RMENU);
+
+        let mut keys = KeyPressGuard::new();
+        if !ctrl_already_down {
+            keys.press(VK_LCONTROL)?;
+        }
+        if !alt_already_down {
+            keys.press(VK_LMENU)?;
+        }
+        thread::sleep(Duration::from_millis(15));
+        keys.press(VK_C)?;
+        thread::sleep(Duration::from_millis(15));
+        keys.release(VK_C);
+        // `keys` Drop releases VK_LMENU then VK_LCONTROL if we pressed them.
+        Ok(())
+    }
+
+    pub fn capture_item_text() -> CaptureItemResult {
+        let (cursor_x, cursor_y) = get_cursor_pos();
+
+        let Some(fg) = get_foreground_poe_info() else {
+            return CaptureItemResult {
+                ok: false,
+                raw_text: String::new(),
+                cursor_x,
+                cursor_y,
+                game_rect: None,
+                poe_hwnd: None,
+                error: Some("Aucune fenêtre active détectée.".to_string()),
+            };
+        };
+
+        if !fg.is_poe2 {
+            return CaptureItemResult {
+                ok: false,
+                raw_text: String::new(),
+                cursor_x: fg.cursor_x,
+                cursor_y: fg.cursor_y,
+                game_rect: Some(fg.game_rect),
+                poe_hwnd: None,
+                error: Some("Path of Exile 2 n'est pas au premier plan.".to_string()),
+            };
+        }
+
+        wait_for_conflicting_keys_release();
+
+        // Save current clipboard text and empty clipboard before sending Ctrl+Alt+C.
+        let saved_clipboard = match ClipboardGuard::open() {
+            Ok(_guard) => {
+                let prev = read_clipboard_unicode_locked();
+                unsafe {
+                    let _ = EmptyClipboard();
+                }
+                prev
+            }
+            Err(err) => {
+                return CaptureItemResult {
+                    ok: false,
+                    raw_text: String::new(),
+                    cursor_x: fg.cursor_x,
+                    cursor_y: fg.cursor_y,
+                    game_rect: Some(fg.game_rect),
+                    poe_hwnd: Some(fg.hwnd),
+                    error: Some(err),
+                };
+            }
+        };
+
+        let seq_after_empty = unsafe { GetClipboardSequenceNumber() };
+
+        if let Err(err) = send_ctrl_alt_c() {
+            restore_clipboard(saved_clipboard.as_deref());
+            return CaptureItemResult {
+                ok: false,
+                raw_text: String::new(),
+                cursor_x: fg.cursor_x,
+                cursor_y: fg.cursor_y,
+                game_rect: Some(fg.game_rect),
+                poe_hwnd: Some(fg.hwnd),
+                error: Some(err),
+            };
+        }
+
+        let mut captured: Option<String> = None;
+        let deadline = Instant::now() + Duration::from_millis(CLIPBOARD_POLL_TIMEOUT_MS);
+        while Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(CLIPBOARD_POLL_INTERVAL_MS));
+            let current_seq = unsafe { GetClipboardSequenceNumber() };
+            if current_seq != seq_after_empty {
+                if let Ok(_guard) = ClipboardGuard::open() {
+                    if let Some(text) = read_clipboard_unicode_locked() {
+                        if !text.trim().is_empty() {
+                            captured = Some(text);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Always restore the user's previous clipboard content.
+        restore_clipboard(saved_clipboard.as_deref());
+
+        match captured {
+            Some(raw_text) => CaptureItemResult {
+                ok: true,
+                raw_text,
+                cursor_x: fg.cursor_x,
+                cursor_y: fg.cursor_y,
+                game_rect: Some(fg.game_rect),
+                poe_hwnd: Some(fg.hwnd),
+                error: None,
+            },
+            None => CaptureItemResult {
+                ok: false,
+                raw_text: String::new(),
+                cursor_x: fg.cursor_x,
+                cursor_y: fg.cursor_y,
+                game_rect: Some(fg.game_rect),
+                poe_hwnd: Some(fg.hwnd),
+                error: Some(
+                    "Aucun objet capturé (vérifiez que le curseur survole un objet et qu'il n'y a pas de blocage UAC).".to_string()
+                ),
+            },
+        }
+    }
+
+    pub fn refocus_window(hwnd_raw: isize) -> bool {
+        if hwnd_raw == 0 {
+            return false;
+        }
+        let hwnd = HWND(hwnd_raw as *mut c_void);
+        unsafe {
+            if !IsWindow(hwnd).as_bool() {
+                return false;
+            }
+            if SetForegroundWindow(hwnd).as_bool() {
+                return true;
+            }
+
+            // Fallback when another app owns the foreground: attach thread input briefly
+            let fg_hwnd = GetForegroundWindow();
+            let fg_tid = if !fg_hwnd.0.is_null() {
+                GetWindowThreadProcessId(fg_hwnd, None)
+            } else {
+                0
+            };
+            let cur_tid = GetCurrentThreadId();
+            let target_tid = GetWindowThreadProcessId(hwnd, None);
+            let mut attached_fg = false;
+            let mut attached_target = false;
+
+            if fg_tid != 0 && fg_tid != cur_tid {
+                attached_fg = AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+            }
+            if target_tid != 0 && target_tid != cur_tid && target_tid != fg_tid {
+                attached_target = AttachThreadInput(cur_tid, target_tid, true).as_bool();
+            }
+
+            let ok = SetForegroundWindow(hwnd).as_bool();
+
+            if attached_target {
+                let _ = AttachThreadInput(cur_tid, target_tid, false);
+            }
+            if attached_fg {
+                let _ = AttachThreadInput(cur_tid, fg_tid, false);
+            }
+            ok
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    use super::*;
+
+    pub fn get_cursor_pos() -> (i32, i32) {
+        (400, 300)
+    }
+
+    pub fn get_monitor_work_area(_x: i32, _y: i32) -> Option<WindowRect> {
+        Some(WindowRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        })
+    }
+
+    pub fn get_foreground_poe_info() -> Option<ForegroundPoeInfo> {
+        None
+    }
+
+    pub fn find_poe2_window_info(_preferred_hwnd: Option<isize>) -> Option<ForegroundPoeInfo> {
+        None
+    }
+
+    pub fn check_elevation_mismatch() -> ElevationStatus {
+        ElevationStatus {
+            overlay_elevated: false,
+            poe_found: false,
+            poe_elevated: None,
+            mismatch: false,
+            message: None,
+        }
+    }
+
+    pub fn read_clipboard_text() -> Result<Option<String>, String> {
+        Err("La lecture presse-papiers Win32 n'est disponible que sous Windows.".to_string())
+    }
+
+    pub fn write_clipboard_text(_text: &str) -> Result<(), String> {
+        Err("L'écriture presse-papiers Win32 n'est disponible que sous Windows.".to_string())
+    }
+
+    pub fn capture_item_text() -> CaptureItemResult {
+        CaptureItemResult {
+            ok: false,
+            raw_text: String::new(),
+            cursor_x: 400,
+            cursor_y: 300,
+            game_rect: None,
+            poe_hwnd: None,
+            error: Some("Capture Win32 non supportée hors Windows.".to_string()),
+        }
+    }
+
+    pub fn refocus_window(_hwnd_raw: isize) -> bool {
+        false
+    }
+}
+
+pub use imp::{
+    capture_item_text, check_elevation_mismatch, find_poe2_window_info, get_cursor_pos,
+    get_foreground_poe_info, get_monitor_work_area, read_clipboard_text, refocus_window,
+    write_clipboard_text,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifies_poe2_window_by_class_or_title() {
+        assert!(is_poe2_window_identity("POEWindowClass", "Path of Exile"));
+        assert!(is_poe2_window_identity("poewindowclass", ""));
+        assert!(is_poe2_window_identity("OtherClass", "Path of Exile 2"));
+        assert!(is_poe2_window_identity(
+            "SDL_app",
+            "Path of Exile 2 - DirectX 12"
+        ));
+        assert!(!is_poe2_window_identity("Chrome_WidgetWin_1", "PoE2 Trade"));
+        assert!(!is_poe2_window_identity("Notepad", "Untitled"));
+    }
+
+    #[test]
+    fn computes_clamped_position_right_then_flips_left_near_edge() {
+        let monitor = WindowRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let game = monitor;
+
+        // Middle of screen -> opens to the right of cursor
+        let (x, y) = compute_overlay_position(500, 300, 460, 620, Some(game), Some(monitor));
+        assert_eq!(x, 522);
+        assert_eq!(y, 272);
+
+        // Near right edge -> flips to the left of cursor
+        let (x_right, y_bottom) =
+            compute_overlay_position(1850, 950, 460, 620, Some(game), Some(monitor));
+        assert_eq!(x_right, 1850 - 22 - 460);
+        assert_eq!(y_bottom, 1080 - 620 - 12);
+
+        // Near top-left corner -> clamped inside margin
+        let (x_tl, y_tl) = compute_overlay_position(5, 5, 460, 620, Some(game), Some(monitor));
+        assert_eq!(x_tl, 27);
+        assert_eq!(y_tl, 12);
+    }
+
+    #[test]
+    fn handles_multi_monitor_negative_coordinates() {
+        let left_monitor = WindowRect {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        let (x, y) = compute_overlay_position(
+            -100,
+            200,
+            460,
+            620,
+            Some(left_monitor),
+            Some(left_monitor),
+        );
+        assert!(x >= -1920 + 12);
+        assert!(x + 460 <= -12);
+        assert_eq!(y, 172);
+    }
+
+    #[test]
+    fn focus_loss_anti_flicker_guard_respects_threshold() {
+        assert!(!should_hide_on_focus_loss(Some(0), 150));
+        assert!(!should_hide_on_focus_loss(Some(149), 150));
+        assert!(should_hide_on_focus_loss(Some(150), 150));
+        assert!(should_hide_on_focus_loss(Some(500), 150));
+        assert!(should_hide_on_focus_loss(None, 150));
+    }
+
+    #[test]
+    fn pinned_mode_disables_focus_loss_hiding() {
+        assert!(!should_hide_on_focus_loss_with_pin(true, Some(500), 150));
+        assert!(!should_hide_on_focus_loss_with_pin(true, None, 150));
+        assert!(!should_hide_on_focus_loss_with_pin(false, Some(50), 150));
+        assert!(should_hide_on_focus_loss_with_pin(false, Some(200), 150));
+    }
+
+    #[test]
+    fn clamps_resized_overlay_position_within_monitor_bounds() {
+        let monitor = WindowRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        // Window opened near bottom at y=700, resized to height=420 -> shifts up to 1040-420-12 = 608
+        let (cx, cy) = clamp_overlay_position_to_bounds(1300, 700, 520, 420, monitor);
+        assert_eq!(cx, 1300);
+        assert_eq!(cy, 608);
+
+        // Window near right edge widened to 600 -> shifts left to 1920-600-12 = 1308
+        let (cx2, cy2) = clamp_overlay_position_to_bounds(1450, 120, 600, 420, monitor);
+        assert_eq!(cx2, 1308);
+        assert_eq!(cy2, 120);
+    }
+
+    #[test]
+    fn allows_alt_e_when_overlay_is_active_or_cursor_inside_unfocused_poe2() {
+        let poe_rect = WindowRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let minimized_rect = WindowRect {
+            left: -32000,
+            top: -32000,
+            right: -31840,
+            bottom: -31970,
+        };
+
+        // PoE2 foreground -> always triggers
+        assert!(should_trigger_alt_e(true, false, Some(poe_rect), 500, 500));
+
+        // PoE2 unfocused, overlay active -> triggers even if cursor moved near overlay
+        assert!(should_trigger_alt_e(false, true, Some(poe_rect), 500, 500));
+
+        // PoE2 unfocused, overlay closed, cursor inside PoE2 -> triggers
+        assert!(should_trigger_alt_e(false, false, Some(poe_rect), 800, 400));
+
+        // PoE2 unfocused, overlay closed, cursor on second monitor outside PoE2 -> ignored
+        assert!(!should_trigger_alt_e(
+            false,
+            false,
+            Some(poe_rect),
+            2100,
+            400
+        ));
+
+        // PoE2 minimized or not running -> ignored
+        assert!(!should_trigger_alt_e(
+            false,
+            true,
+            Some(minimized_rect),
+            500,
+            500
+        ));
+        assert!(!should_trigger_alt_e(false, true, None, 500, 500));
+    }
+}

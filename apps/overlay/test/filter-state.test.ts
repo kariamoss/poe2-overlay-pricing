@@ -1,0 +1,230 @@
+import { describe, expect, it } from 'vitest';
+import {
+  StatMatcher,
+  buildTradeQuery,
+  estimatePrice,
+  parsePoE2Item,
+  rankItemMods,
+  type CurrencyRatesSnapshot,
+  type TradeListing,
+  type TradeStatCategory,
+} from '@poe2-pricecheck/core';
+import {
+  applyTolerancePreset,
+  buildFilterOverrides,
+  buildInitialFilterRows,
+  getIncludedParentLabelsMap,
+  groupMarketListings,
+  toggleFilterRow,
+} from '../src/utils/filter-state.js';
+
+const TEST_STATS: TradeStatCategory[] = [
+  {
+    id: 'explicit',
+    entries: [
+      {
+        id: 'explicit.stat_1241625305',
+        text: '#% increased Damage with Bow Skills',
+        type: 'explicit',
+      },
+      {
+        id: 'explicit.stat_3032590688',
+        text: 'Adds # to # Physical Damage to Attacks',
+        type: 'explicit',
+      },
+      {
+        id: 'explicit.stat_1573130764',
+        text: 'Adds # to # Fire Damage to Attacks',
+        type: 'explicit',
+      },
+    ],
+  },
+  {
+    id: 'fractured',
+    entries: [
+      {
+        id: 'fractured.stat_1241625305',
+        text: '#% increased Damage with Bow Skills',
+        type: 'fractured',
+      },
+    ],
+  },
+];
+
+const matcher = new StatMatcher(TEST_STATS);
+
+const NOW_MS = Date.parse('2026-12-15T02:00:00Z');
+const RATES: CurrencyRatesSnapshot = {
+  league: 'Conquerors of Wraeclast',
+  ratesInExalted: { exalted: 1, divine: 150, chaos: 6 },
+  divineInExalted: 150,
+  chaosInExalted: 6,
+  divineInChaos: 25,
+  fetchedAt: NOW_MS,
+  source: 'cache',
+};
+
+describe('Overlay filter-state & market sorting', () => {
+  it('Fate Barb (Sacral Quiver, allowWeight2=false): never double-selects Σ pseudo + raw P8/P7 mods and supports mutual exclusion', () => {
+    const rawQuiver = `Item Class: Quivers
+Rarity: Rare
+Fate Barb
+Sacral Quiver
+--------
+Requires: Level 24
+--------
+Item Level: 28
+--------
+{ Fractured Prefix Modifier "Archer's" (Tier: 4) — Damage, Attack }
+23(20-29)% increased Damage with Bow Skills (fractured)
+{ Prefix Modifier "Heavy" (Tier: 8) — Damage, Physical, Attack }
+Adds 2(1-2) to 4(3-5) Physical Damage to Attacks
+{ Prefix Modifier "Heated" (Tier: 7) — Damage, Elemental, Fire, Attack }
+Adds 5(4-6) to 9(8-10) Fire Damage to Attacks`;
+
+    const item = parsePoE2Item(rawQuiver, matcher);
+    const ranking = rankItemMods(item);
+
+    // Core ranking must never include both a pseudo and its source mod
+    const coreSelectedIds = ranking.selectedFilters.map((f) => f.id);
+    expect(coreSelectedIds).toHaveLength(3);
+    expect(coreSelectedIds).not.toContain('explicit.stat_3032590688');
+    expect(coreSelectedIds).not.toContain('explicit.stat_1573130764');
+
+    // Unauthenticated query (allowWeight2=false) simplifies weight2 pseudos to direct stats
+    const built = buildTradeQuery(item, ranking, {
+      allowWeight2: false,
+      fuzzyPct: 0,
+      tradeStats: TEST_STATS,
+    });
+    expect(built.appliedFilters.filter((f) => f.kind !== 'misc')).toHaveLength(3);
+
+    // UI initial filter rows must have EXACTLY 3 active filters (no Σ + P8/P7 duplicate!)
+    const rows = buildInitialFilterRows(item, ranking, built.appliedFilters, 0);
+    const enabledRows = rows.filter((r) => r.enabled);
+    expect(enabledRows).toHaveLength(3);
+    expect(enabledRows.filter((r) => r.group === 'pseudo')).toHaveLength(2);
+    expect(enabledRows.filter((r) => r.group === 'mod')).toHaveLength(1);
+
+    // Raw P8/P7 mod rows are unchecked and highlighted with → Dégâts Phys. / → Dégâts Élem.
+    const p8Row = rows.find((r) => r.group === 'mod' && r.id === 'explicit.stat_3032590688')!;
+    const p7Row = rows.find((r) => r.group === 'mod' && r.id === 'explicit.stat_1573130764')!;
+    expect(p8Row.enabled).toBe(false);
+    expect(p7Row.enabled).toBe(false);
+
+    const includedMap = getIncludedParentLabelsMap(rows);
+    expect(includedMap.get(p8Row.rowKey)).toEqual(['→ Dégâts Phys.']);
+    expect(includedMap.get(p7Row.rowKey)).toEqual(['→ Dégâts Élem.']);
+
+    // Rebuilding query from initial rows preserves all 3 filters cleanly
+    const rerunBuilt = buildTradeQuery(item, ranking, {
+      allowWeight2: false,
+      fuzzyPct: 0,
+      overrides: buildFilterOverrides(rows),
+      tradeStats: TEST_STATS,
+    });
+    expect(rerunBuilt.appliedFilters.filter((f) => f.kind !== 'misc')).toHaveLength(3);
+
+    // Mutual exclusion on click: enabling raw P8 unchecks parent Σ Phys, and enabling Σ Phys unchecks P8
+    const toggledP8 = toggleFilterRow(rows, p8Row.rowKey);
+    const sigmaPhysKey = 'pseudo:pseudo.pseudo_adds_physical_damage_to_attacks';
+    expect(toggledP8.find((r) => r.rowKey === p8Row.rowKey)?.enabled).toBe(true);
+    expect(toggledP8.find((r) => r.rowKey === sigmaPhysKey)?.enabled).toBe(false);
+    expect(toggledP8.filter((r) => r.enabled)).toHaveLength(3);
+
+    const toggledSigmaBack = toggleFilterRow(toggledP8, sigmaPhysKey);
+    expect(toggledSigmaBack.find((r) => r.rowKey === sigmaPhysKey)?.enabled).toBe(true);
+    expect(toggledSigmaBack.find((r) => r.rowKey === p8Row.rowKey)?.enabled).toBe(false);
+    expect(toggledSigmaBack.filter((r) => r.enabled)).toHaveLength(3);
+  });
+
+  it('sorts MARCHÉ grouped tiers by Exalted equivalent ascending (5 ex < 4 chaos 24 ex < 17 chaos 102 ex)', () => {
+    const mk = (id: string, amount: number, currency: string): TradeListing => ({
+      id,
+      indexed: new Date(NOW_MS - 3_600_000).toISOString(),
+      indexedMs: NOW_MS - 3_600_000,
+      accountName: `seller_${id}#1234`,
+      onlineStatus: 'securable',
+      price: { type: '~b/o', amount, currency },
+    });
+
+    // Deliberately unsorted Trade2 API order: 4 chaos (24 ex), 17 chaos (102 ex), 5 ex (5 ex)
+    const listings = [mk('a', 4, 'chaos'), mk('b', 17, 'chaos'), mk('c', 5, 'exalted')];
+    const est = estimatePrice(listings, RATES, {
+      status: 'securable',
+      totalHits: 3,
+      ladderStep: 1,
+      nowMs: NOW_MS,
+    });
+
+    const groups = groupMarketListings(
+      listings,
+      est.evaluatedListings,
+      RATES,
+      [],
+      NOW_MS,
+    );
+
+    expect(groups.map((g) => g.displayPrice)).toEqual(['5 ex', '4 chaos', '17 chaos']);
+    expect(groups.map((g) => g.priceInExalted)).toEqual([5, 24, 102]);
+  });
+
+  it('exposes clickable Empty Prefix/Suffix, Base, iLvl, and Rarity crafter rows in filter-state', () => {
+    const rawQuiver = `Item Class: Quivers
+Rarity: Rare
+Fate Barb
+Sacral Quiver
+--------
+Item Level: 78
+--------
+{ Prefix Modifier "Heavy" (Tier: 8) — Damage, Physical, Attack }
+Adds 2 to 4 Physical Damage to Attacks
+{ Suffix Modifier "of the Flame" (Tier: 7) — Elemental, Fire, Damage, Attack }
+Adds 5 to 9 Fire Damage to Attacks`;
+
+    const item = parsePoE2Item(rawQuiver, matcher);
+    const ranking = rankItemMods(item);
+    const built = buildTradeQuery(item, ranking, { allowWeight2: false });
+    const rows = buildInitialFilterRows(item, ranking, built.appliedFilters, 0);
+
+    const baseRow = rows.find((r) => r.id === 'type.base');
+    const ilvlRow = rows.find((r) => r.id === 'type.ilvl');
+    const rarityRow = rows.find((r) => r.id === 'type.rarity');
+    const emptyPref = rows.find((r) => r.id === 'pseudo.pseudo_number_of_empty_prefix_mods');
+    const emptySuff = rows.find((r) => r.id === 'pseudo.pseudo_number_of_empty_suffix_mods');
+
+    expect(baseRow?.enabled).toBe(false);
+    expect(ilvlRow?.enabled).toBe(false);
+    expect(ilvlRow?.min).toBe('78');
+    expect(rarityRow?.optionValue).toBe('nonunique');
+    expect(emptyPref?.enabled).toBe(false);
+    expect(emptyPref?.selectable).toBe(true);
+    expect(emptyPref?.min).toBe('2');
+    expect(emptySuff?.min).toBe('2');
+
+    // Toggle Empty Prefix, Base, iLvl on -> apply -10% tolerance -> bounds on affix/type rows stay exact!
+    let next = toggleFilterRow(rows, 'affix:empty_prefix');
+    next = toggleFilterRow(next, 'type:base');
+    next = toggleFilterRow(next, 'type:ilvl');
+    const tol = applyTolerancePreset('fuzzy10', next);
+
+    expect(tol.rows.find((r) => r.id === 'type.ilvl')?.min).toBe('78');
+    expect(
+      tol.rows.find((r) => r.id === 'pseudo.pseudo_number_of_empty_prefix_mods')?.min,
+    ).toBe('2');
+
+    const overrides = buildFilterOverrides(tol.rows);
+    expect(overrides).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'type.base', enabled: true }),
+        expect.objectContaining({ id: 'type.ilvl', enabled: true, min: 78 }),
+        expect.objectContaining({ id: 'type.rarity', enabled: true, option: 'nonunique' }),
+        expect.objectContaining({
+          id: 'pseudo.pseudo_number_of_empty_prefix_mods',
+          enabled: true,
+          min: 2,
+        }),
+      ]),
+    );
+  });
+});

@@ -1,0 +1,27 @@
+{
+  "name": "poe2-local-pricecheck",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "build:overlay": "npm --workspace @poe2-pricecheck/overlay run build",
+    "build:release": "npm run build && npm --workspace @poe2-pricecheck/overlay run tauri:build",
+    "dev:overlay": "npm --workspace @poe2-pricecheck/overlay run tauri:dev",
+    "typecheck": "tsc -b && tsc -p packages/core/tsconfig.pure.json && tsc -p apps/overlay/tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "cli": "tsx --conditions=development apps/cli/src/index.ts",
+    "meta:validate": "tsx --conditions=development scripts/validate-meta-weights.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}

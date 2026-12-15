@@ -1,0 +1,325 @@
+# Architecture & État d'avancement — PoE2 Local Pricecheck
+
+Journal technique concis mis à jour à chaque étape.
+
+---
+
+## Architecture globale (cible Tauri v2)
+
+- **Workspace npm TypeScript strict** (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, ESM `NodeNext`) :
+  - `packages/core/` (`@poe2-pricecheck/core`) : logique métier pure compilable sans types Node ni DOM (`tsconfig.pure.json`, `types: []`). Les adaptateurs Node (`NodeHttpTransport`, `JsonFileCacheStorage`) sont isolés dans `packages/core/src/adapters/` et exposés via `@poe2-pricecheck/core/node` pour préparer la future migration vers le frontend/bridge Tauri v2.
+  - `apps/cli/` (`@poe2-pricecheck/cli`) : outil CLI local pour tester et valider le moteur hors interface graphique.
+  - `apps/overlay/` (`@poe2-pricecheck/overlay`) : coquille overlay desktop Tauri v2 (Vite + React + TypeScript strict + backend Rust Win32) consommant directement `@poe2-pricecheck/core`.
+  - `docs/parser-and-scoring-spec.md` : spécification de référence pour le parser, les pseudo-mods et `modRanking`.
+
+---
+
+## Étape 1.1 — Couche réseau, Rate-Limit Guard et Data Loader (Terminée)
+
+### Modules implémentés
+- **`HttpTransport` & `NodeHttpTransport`** (`packages/core/src/net/http-transport.ts`, `packages/core/src/adapters/node-http.ts`) : interface transport minimaliste + implémentation `fetch` Node 22 avec `AbortController` et `User-Agent` configurable (`OAuth poe2-local-pricecheck/0.1.0`).
+- **`RateLimitGuard`** (`packages/core/src/net/rate-limiter.ts`) : parsing complet des en-têtes GGG (`x-rate-limit-policy`, `x-rate-limit-rules`, `x-rate-limit-<rule>`, `x-rate-limit-<rule>-state`, `retry-after`), fenêtres glissantes par policy/règle en mémoire, attente jusqu'à `maxWaitMs = 5000` (+ `500` ms de marge), `RateLimitExceededError` (statut `428`, `retryAfterMs`) et `getBucketUtilization(policy)`.
+- **`TradeDataLoader` & `CacheStorage`** (`packages/core/src/data/trade-data.ts`, `packages/core/src/data/cache-storage.ts`, `packages/core/src/adapters/node-cache.ts`) : cache TTL `24 h` avec `ETag` / `If-None-Match` sur `https://www.pathofexile.com/api/trade2/data/{stats,items,static,leagues}` (`pathofexile2.com` servant le shell HTML SPA sur ces routes).
+- **`CurrencyRatesLoader`, `convert` & `toBestCurrency`** (`packages/core/src/data/currency-rates.ts`) : taux `exalted` / `divine` / `chaos` via `poe.ninja/poe2/api/economy/exchange/current/overview` (TTL `1 h`, fallback propre sur cache expiré ou défauts).
+- **CLI `sync`** (`apps/cli/src/index.ts`) : rafraîchit et résume les caches Trade2 et taux de devises.
+
+---
+
+## Étape 1.2 — Parser d'items PoE2, Compilateur de stats, Pseudo-mods et `modRanking` (Terminée)
+
+### Modules implémentés
+- **`StatMatcher`** (`packages/core/src/parser/stat-matcher.ts`) :
+  - Compile les 10 catégories de `/api/trade2/data/stats` (`explicit`, `implicit`, `enchant`, `rune`/`augment`, `desecrated`, `fractured`, `crafted`, `sanctum`, `skill`, `pseudo`).
+  - Supporte les placeholders `#` (valeurs simples `Ctrl+C` et plages `Ctrl+Alt+C` `val(min-max)`), `entry.option.options[]` (`<id>|<optionId>`), les mods multi-lignes (fenêtre glissante décroissante), la syntaxe `[A|B]` et liens glossaire PoE2, les suffixes de ligne (`(implicit)`, `(enchant)`, `(rune)`, `(desecrated)`, `(fractured)`, `(crafted)`, `(augmented)`, `(unmet)`), le pré-filtrage par sous-chaîne fixe `literal` et l'inversion de signe (`reduced` ↔ `increased`).
+  - Désambiguïse les variantes par similarité Sørensen–Dice + contexte d'item (`(Local)` privilégié sur armes/armures hors carquois, pénalisé sur bijoux/accessoires ; `(Jewel)` / `(Flask)` / `(Charm)` selon le slot).
+- **`parsePoE2Item`** (`packages/core/src/parser/item-parser.ts`) :
+  - Découpe sur `--------` et extrait `itemClass` + catégorie normalisée (`weapon.*`, `armour.*`, `accessory.*`, `jewel`, `flask`, `map.*`, `gem.*`, `currency*`, `sanctum.relic`), rareté, `name`/`typeLine`, `itemLevel`, `requirements`, `stackSize`, `sockets`, états (`corrupted`, `doubleCorrupted`, `mirrored`, `sanctified`, `unidentified`, `fractured`, `desecrated`) et propriétés.
+  - Mode prioritaire `Ctrl+Alt+C` (en-têtes `{ ... Modifier "Nom" (Tier: N) — Tags }` + plages inline, groupement des mods hybrides multi-lignes sous un même `affixGroupId`) et mode dégradé `Ctrl+C` sans décorateurs.
+  - Enrichisseurs mécaniques : normalisation multiplicative PoE2 à qualité `20 %` (`1.20 / (1 + q/100)`, désactivée si corrompu/double-corrompu/mirrored) sur dégâts physiques et défenses locales, calcul `pdps`/`edps`/`cdps`/`totalDps` (brut et normalisé), et comptage des préfixes/suffixes occupés et libres.
+- **`evaluatePseudoMods`** (`packages/core/src/parser/pseudo-mods.ts`) :
+  - Indexé directement sur les hashes Trade2 `*.stat_*` vérifiés dans `.cache/trade2-data-stats.json` (zéro dépendance GGPK).
+  - Calcule `pseudo_total_life` (`+2` par Strength en PoE2), `pseudo_total_mana` (`+2` par Intelligence), `pseudo_total_attributes`, `pseudo_total_elemental_resistance`, `pseudo_total_chaos_resistance`, `pseudo_increased_movement_speed`, `pseudo_increased_item_found_rarity`, dégâts plats d'attaque (`phys`, `elem`, `all`), dégâts alliés en présence, dégâts des sorts (`fire`, `cold`, `lightning`, `elem`, `chaos`, `all`) avec conservation des `sourceHashes` / `weight2Hashes`, et liens vers les propriétés d'équipement (`PDPS`, `EDPS`, `Armour`, `EvasionRating`, `EnergyShield`, `Ward`, `Spirit`, `AttacksPerSecond`, `CriticalStrikeChance`).
+- **`MetaWeights` & `rankItemMods`** (`packages/core/src/scoring/default-meta-weights.ts`, `packages/core/src/scoring/mod-ranking.ts`) :
+  - Table `e3` par slot et `statOverrides` externalisés dans `MetaWeights` injectable (`DEFAULT_META_WEIGHTS` vérifié sur les IDs `stat_*` réels).
+  - Formule à 4 composantes avec explication structurée (`tierScore`, `tagsScore`, `rollScore`, `overrideScore`), incluant le scoring des mods `fractured` (qui restent visibles dans le ranking) et la sélection par défaut `selectTopRanked` (max `4` filtres avec `score >= 3`, max `2` `weightedSum`).
+- **CLI `parse`** (`apps/cli/src/index.ts`) : `npm run cli -- parse <chemin>` ou `stdin` (`node apps/cli/dist/index.js parse --file <chemin>`).
+
+### Audit ciblé & durcissement PoE2 (Étape 1.2)
+- **Classes d'items & effets inhérents Charms/Flasks** (`item-parser.ts`, `stat-matcher.ts`, `default-meta-weights.ts`) : alignement complet sur `/api/trade2/data/filters` et `.cache/trade2-data-items.json` (`flask.charm`, `flask.life`, `flask.mana`, `weapon.trap`, `gem.metagem`, `map.logbook`, `map.barya`, `map.ultimatum`, `map.fragment`, `map.bosskey`, `map.breachstone`, `card`, désambiguïsation `Socketable` → `currency.rune` / `currency.soulcore` / `currency.idol`), désambiguïsation distincte `(Charm)` vs `(Flask)` vs `(Tablets)`, et capture des effets inhérents des Charms/Flasks (ex. `Your speed is unaffected by Slows`) dans `properties.inherentEffects` au lieu de les parser en mods explicites.
+- **Pseudo-mods & inversion de signe** (`pseudo-mods.ts`, `stat-matcher.ts`) : ajout des résistances élémentaires doubles (`Fire and Cold`, `Fire and Lightning`, `Cold and Lightning` — `stat_2915988346`, `stat_3441501978`, `stat_4277795662`) dans `pseudo_total_elemental_resistance` ; fallback d'inversion de signe (`reduced` ↔ `increased`, `less` ↔ `more`) appliqué après nettoyage des liens glossaire `[A|B]`.
+- **Mods hybrides & multi-lignes** (`pseudo-mods.ts`, `stat-matcher.ts`) : masquage des lignes compagnes d'un même `affixGroupId` non fracturé lorsque la ligne primaire est absorbée dans une propriété locale (`PDPS`, `Armour`, `EvasionRating`, `EnergyShield`, etc.) afin d'éviter que `+Accuracy` ou `+Stun Threshold` n'héritent des tags du groupe pour monopoliser `selectedFilters` ; tolérance singulier/pluriel `# uses? remaining` sur les implicits multi-lignes de Tablettes.
+- **Désambiguïsation `(Local)` arme vs armure & Qualité 20 %** (`stat-matcher.ts`, `item-parser.ts`) : séparation stricte des 9 stats `(Local)` de PoE2 entre arme seule (`Attack Speed`, `Accuracy Rating`, `Culling Strike` → globaux sur gants/bijoux/carquois) et armure seule (`Armour`, `Evasion`, `Energy Shield`, `Block chance`) ; verrouillage de la normalisation qualité 20 % sur les items `Sanctified`.
+- **États spéciaux & garde-fou `tierScore`** (`item-parser.ts`, `mod-ranking.ts`) : détection de `Unrevealed Desecrated Prefix/Suffix` en mode `Ctrl+Alt+C` et `Ctrl+C` (comptabilisé dans `affixCounts`, exclu du scoring via `unrevealed: true`) ; garde-fou progressif pour les bas tiers `T6+` lorsque le nombre total de tiers est inconnu sous `Ctrl+Alt+C` (pénalité `tierScore` + plafond `lowTierCapApplied` sur le score de base, sans toucher aux tiers `T1–T5`).
+- **Parsing numérique, Gemmes & Waystones** (`item-parser.ts`, `stat-matcher.ts`) : support des séparateurs de milliers dans `parseDamageRanges` (`850-1,240`) et dans les captures de stats (`+1,200`) ; ajout de `revives`, `magicMonsters`, `rareMonsters` pour les Waystones et filtrage des lignes de métadonnées de Gemmes.
+- **Tests de régression** (`packages/core/test/audit-regressions.test.ts`) : 13 tests dédiés couvrant les 6 zones à risque (`43/43` tests Vitest passés, `tsconfig.pure.json` et `tsc -b` valides).
+
+### Étape 1.3 — Générateur de requêtes Trade2, Search Ladder adaptatif, Estimateur de prix et CLI `price` (Terminée)
+
+### Modules implémentés
+- **Vérifications préalables PoE2** :
+  - Confirmation dans `.cache/trade2-data-items.json` et `/api/trade2/data/filters` que `Charms` correspond exactement à la catégorie Trade2 `flask.charm` (déjà alignée dans `item-parser.ts`).
+  - Inventaire des `36` entrées `pseudo.*` réellement présentes dans `.cache/trade2-data-stats.json` : les pseudo-mods absents côté API (`pseudo_increased_item_found_rarity`, `pseudo_adds_*`, `pseudo_increased_*_spell_damage` ou tout `pseudo.*` absent de `DEFAULT_API_PSEUDO_STAT_IDS` / `tradeStats`) sont automatiquement sérialisés en groupes `weight2` avec leurs `sourceHashes`.
+- **`QueryBuilder`** (`packages/core/src/trade/query-builder.ts`) :
+  - Construit le payload officiel `POST /api/trade2/search/<league>` (`status: "securable"` par défaut, configurable `securable | online | any`, `trade_filters.filters.price: { min: 0 }`, `collapse: { option: "true" }`, `sort: { price: "asc" }`).
+  - Mode `direct-currency` pour Devises / Fragments / Runes / Omens (zéro quota Trade2 consommé par défaut, `forceSearch: true` disponible).
+  - Uniques : `name` + `type` + `misc_filters` (`corrupted`, `twice_corrupted`, `identified`, `sanctified`, `mirrored`).
+  - Rares / Magics : `type_filters.category`, `equipment_filters` (`pdps`, `edps`, `dps`, `ar`, `ev`, `es`, `ward`, `spirit`, `rune_sockets`, `aps`, `crit`), filtres standards dans `and` avec borne basse fuzzy (`Math.floor(val * (1 - fuzzyPct))`, défaut `10 %`) et groupes `weight2`.
+  - Support complet des `overrides` (`enabled`, `min`, `max`, `fuzzyPct`) pour la future UI interactive du Jalon 3.
+- **`TradeClient` & `SearchLadder`** (`packages/core/src/trade/trade-client.ts`, `packages/core/src/trade/search-ladder.ts`) :
+  - Client Trade2 (`https://www.pathofexile.com`) encapsulant `HttpTransport` via `RateLimitGuard.wrapTransport(...)`, `POST /api/trade2/search/<league>` et `GET /api/trade2/fetch/<ids>?query=<queryId>&realm=poe2` par lots de `10` (2e lot de `10` uniquement si `totalHits >= 15` et `getBucketUtilization() < 0.6`).
+  - Search Ladder max `2` passes : Passe 1 à `10 %` fuzzy ; Passe 2 automatique sur Rares/Magics si `totalHits < 4` et `getBucketUtilization() < 0.6` (élargissement fuzzy à `20 %` pour `1–2` filtres, ou suppression du filtre le moins bien scoré pour `3+` filtres) + repli propre si Trade2 renvoie `HTTP 400 Query is too complex` sur un groupe `weight2` en session non authentifiée. Retourne `listings`, `totalHits`, `queryId`, `ladderStep`, `appliedFilters` et l'URL directe `/trade2/search/poe2/<league>/<queryId>`.
+- **`PriceEstimator`** (`packages/core/src/pricing/price-estimator.ts`) :
+  - Conversion en Exalted via `convert(...)` (listings sans prix valide ou en devises mineures non convertibles ignorés proprement), pondération de fraîcheur (`< 24h => 1.0`, `1–3j => 0.5`, `3–7j => 0.2`, `> 7j => 0.05`), filtre anti price-fixers (`status !== "securable"` et `N >= 5`, rejet des 1–2 premiers prix `< 0.65 * prix[2]`), filtre IQR (`N >= 6`), quantiles pondérés `P25`/`P50`/`P75` formatés via `toBestCurrency(...)`, score de confiance `0–100` (`Very High | High | Moderate | Low | Very Low`) avec `reasons[]` et `keyDrivers[]` extraits de `modRanking`.
+  - Validation pure sous `tsconfig.pure.json` (`types: []`), tests unitaires dédiés (`query-builder.test.ts`, `search-ladder.test.ts`, `price-estimator.test.ts`) et commande CLI `price` (`apps/cli/src/index.ts`).
+
+### Micro-passe de durcissement post-tests live (Étape 1.3)
+- **Devises poe.ninja complètes** (`packages/core/src/data/currency-rates.ts`, `price-estimator.ts`) : indexation de toutes les devises de `lines[]` (`parsePoeNinjaAllCurrencyRates` + `buildCurrencyAliasMap` couplé à `trade2-data-static.json` catégorie `Currency` : `alch`, `regal`, `vaal`, `annul`, `chance`, `mirror`, `aug`, `transmute`, `gcp`, etc.) permettant de convertir et d'estimer les offres en `1 alch` / `2 vaal`.
+- **Résilience HTTP 429, 2e lot de fetch & persistance CLI** (`rate-limiter.ts`, `trade-client.ts`, `apps/cli/src/index.ts`) :
+  - `RateLimitGuard` expose `getRequiredWaitMs`, `exportState`/`importState` et l'option `retryOn429` sur `wrapTransport` (1 retry automatique si `retryAfterMs <= 5000 ms`, sinon erreur explicite avec le temps exact restant).
+  - `TradeClient.searchAndFetch` dégrade proprement si le 2e lot de 10 fetch touche un `429` ou dépasse le budget rate-limit en retournant les 10 listings du 1er lot.
+  - La CLI persiste l'état des buckets dans `.cache/rate-limit-state.json` entre exécutions pour prévenir les `429` en rafale.
+- **Session optionnelle `POESESSID` & simplification `weight2`** (`trade-client.ts`, `query-builder.ts`, `search-ladder.ts`, `apps/cli/src/index.ts`) :
+  - Support de `sessionCookie?: string` dans `TradeClient` (lu depuis `process.env.POE_SESSID` côté CLI sans jamais être loggé).
+  - En l'absence de `sessionCookie`, `SearchLadder` simplifie dès la Passe 1 (`allowWeight2: false`) les groupes `weight2` (conversion en filtre `and` direct si mono-source, omission si multi-source) tout en conservant le filet de sécurité sur `HTTP 400 Query is too complex`.
+
+---
+
+## Jalon 2 — Coquille Tauri v2, couche Win32 Rust et preuve de bout en bout (Terminé)
+
+### Prérequis environnement vérifiés / installés
+- Toolchain Rust `stable-x86_64-pc-windows-msvc` (`rustc 1.100.1`, `cargo 1.100.1`) via `Rustlang.Rustup` + Visual Studio 2022 C++ Build Tools (`VCTools` + Windows SDK) + WebView2.
+
+### Modules implémentés
+- **Scaffolding Tauri v2 & Workspace (`apps/overlay/`)** :
+  - Vite 6 + React 19 + TypeScript strict (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`) intégré au workspace npm et consommant `@poe2-pricecheck/core` sans impacter `packages/core/tsconfig.pure.json` ni `apps/cli`.
+  - Configuration fenêtre overlay (`apps/overlay/src-tauri/tauri.conf.json`) : `decorations: false`, `transparent: true`, `alwaysOnTop: true`, `skipTaskbar: true`, `visible: false`, `shadow: false`, dimensions `460×620` redimensionnables (`minWidth: 380`, `minHeight: 360`), icônes générées (`32x32.png`, `128x128.png`, `icon.ico`).
+  - System Tray (`TrayIconBuilder` dans `apps/overlay/src-tauri/src/lib.rs`) : menu `Afficher / Tester le presse-papiers`, `Rafraîchir caches (Sync)`, `Quitter` + clic gauche pour afficher et tester le presse-papiers.
+- **Transport HTTP & Cache atomique Rust + Adaptateurs TS** :
+  - `apps/overlay/src-tauri/src/http.rs` : commande `http_request` sur client `reqwest` asynchrone partagé (timeout configurable, `User-Agent` par défaut `OAuth poe2-local-pricecheck/0.1.0`, support headers custom dont `Cookie`, sans restriction CORS, en-têtes réponse normalisés en minuscules).
+  - `apps/overlay/src-tauri/src/storage.rs` : commandes `cache_read` / `cache_write` / `cache_delete` stockant les JSON dans `<app_local_data_dir>/cache/` avec assainissement des clés (anti path-traversal) et écriture atomique (fichier `.tmp` + `sync_all` + `rename`).
+  - `apps/overlay/src/adapters/tauri-http.ts` (`TauriHttpTransport`) & `apps/overlay/src/adapters/tauri-cache.ts` (`TauriCacheStorage`) implémentant directement `HttpTransport` et `CacheStorage` de `@poe2-pricecheck/core`.
+- **Couche Win32 Rust (`apps/overlay/src-tauri/src/win32.rs`, crate `windows 0.58`)** :
+  - Détection fenêtre PoE2 (`GetForegroundWindow`, `GetClassNameW`, `GetWindowTextW` : classe `POEWindowClass` ou titre contenant `Path of Exile 2`), rectangle de jeu (`GetWindowRect`), aire de travail moniteur (`MonitorFromPoint` + `GetMonitorInfoW`) et position curseur (`GetCursorPos`).
+  - Détection mismatch UAC / UIPI (`check_elevation_mismatch`) via `OpenProcessToken` + `GetTokenInformation(TokenElevation)` (sur la fenêtre PoE2 au premier plan ou trouvée via `FindWindowW`), avec gestion du cas `ERROR_ACCESS_DENIED` lorsque PoE2 tourne en administrateur et l'overlay en utilisateur standard.
+  - Capture fiable `capture_item_text()` préservant le presse-papiers : attente relâche de `E` et modificateurs conflictuels (`GetAsyncKeyState`, max `400 ms`), sauvegarde `CF_UNICODETEXT` + `EmptyClipboard`, simulation `Ctrl+Alt+C` via `SendInput` (scan codes `MapVirtualKeyW`, respect des modificateurs physiques déjà enfoncés et `KEYEVENTF_KEYUP` garanti par garde RAII `KeyPressGuard`), polling presse-papiers via `GetClipboardSequenceNumber` toutes les `15 ms` jusqu'à `250 ms`, puis restauration systématique du presse-papiers précédent.
+  - Restauration du focus jeu (`hide_and_refocus_game(hwnd)`) : masque la fenêtre overlay et rappelle `SetForegroundWindow(hwnd)`.
+- **Hotkey global `Alt+E` & cycle de vie (`apps/overlay/src-tauri/src/lib.rs`)** :
+  - Raccourci global `Alt+E` via `tauri-plugin-global-shortcut` : si PoE2 est au premier plan, exécute `capture_item_text()`, positionne la fenêtre près du curseur (bascule gauche près du bord droit, clampée dans l'intersection jeu/moniteur en pixels physiques), affiche/focus la fenêtre et émet `item-captured`.
+  - Fermeture rapide : touche `Escape` ou perte de focus (`WindowEvent::Focused(false)` avec garde-fou anti-flicker de `150 ms` à l'ouverture) → masque et rend le focus à PoE2 (sauf lors de l'ouverture d'un lien externe Trade2 via `suppress_refocus_once` + `tauri-plugin-opener`).
+- **Frontend overlay minimal bout-en-bout (`apps/overlay/src/`)** :
+  - `OverlayPricecheckService` (`apps/overlay/src/services/pricecheck-service.ts`) : chargement en arrière-plan de `TradeDataLoader` + `CurrencyRatesLoader` et persistance de `RateLimitGuard` (`rate-limit-state`), puis pipeline `parsePoE2Item → rankItemMods → runSearchLadder → estimatePrice / estimateDirectCurrencyPrice`.
+  - `App.tsx` + `styles.css` : carte sombre lisible (nom/base/rareté/états, bannière d'alerte UAC ou erreur réseau/429, fourchette `low — médiane — high`, badge de confiance + raisons, affixes moteurs & filtres retenus, top 10 listings avec âge/équivalent Exalted, lien cliquable vers Trade2 dans le navigateur système, indicateur discret de cache + boutons `Tester presse-papiers` et `Sync`).
+
+### Commande de lancement dev
+```powershell
+npm run dev:overlay
+```
+*(Si le terminal a été ouvert avant l'installation de Rust, ouvrir un nouveau terminal ou ajouter `$env:USERPROFILE\.cargo\bin` au `PATH`.)*
+
+### Vérifications Jalon 2
+- `cargo check` & `cargo test` (`apps/overlay/src-tauri/`) : `8/8` tests Rust passés (`http::tests`, `storage::tests`, `win32::tests`), 0 erreur, 0 warning.
+- `npm run typecheck` (`tsc -b && tsc -p packages/core/tsconfig.pure.json && tsc -p apps/overlay/tsconfig.json`) : OK.
+- `npm run build:overlay` (`vite build`) : OK.
+- `npm test` (`vitest run`) : `67/67` tests passés (`9/9` fichiers).
+
+---
+
+### Calibration pré-Jalon 3 (retours terrain in-game)
+- **Mods `fractured` & déduplication stricte propriété/mod** (`item-parser.ts`, `pseudo-mods.ts`, `mod-ranking.ts`, `query-builder.ts`) :
+  - Détection propre des suffixes `(fractured)` même sous décorateur générique `{ Prefix/Suffix Modifier ... }` et nettoyage des noms de mods entre guillemets dans `parseDecoratorLine` afin qu'un item simplement fracturé ne reçoive jamais `desecrated: true`.
+  - Ajout de `DPS` à `EquipmentPropertyKey` et `PROPERTY_COMPOSING_BASE_STAT_IDS` ; propagation complète des mods `fractured` vers les `pseudoMods` et les propriétés (`PDPS`, `EDPS`, `DPS`, `AttacksPerSecond`, `Armour`, `EvasionRating`, `EnergyShield`, `Ward`, `Spirit`, `CriticalStrikeChance`).
+  - Déduplication stricte dans `selectTopRanked` et `QueryBuilder` : toute propriété agrégée ou `pseudoMod` sélectionné exclut automatiquement tous ses mods sources (y compris `fractured` et compagnons hybrides), et `QueryBuilder` déduplique strictement les `statId` finaux dans `query.stats` (`andFilters`).
+- **Filtres structurels par archétype & scoring leveling** (`pseudo-mods.ts`, `mod-ranking.ts`, `query-builder.ts`) :
+  - Armes d'attaque (`weapon.bow`, `crossbow`, `axe`, `sword`, `mace`, `spear`, `claw`, `flail`, `talisman`) : promotion automatique de la propriété primaire (`PDPS` si `pdps/totalDps >= 0.7`, `EDPS` si `edps/totalDps >= 0.7`, sinon `DPS`) dès présence de dégâts locaux ou `totalDps > 0`, et interdiction absolue de retenir `AttacksPerSecond` seul.
+  - Bottes (`armour.boots`) : promotion automatique de `Movement Speed >= 15%`.
+  - Armures / Bijoux : sélection garantie des stats structurelles significatives (`pseudo_total_elemental_resistance`, `pseudo_total_life`, défense locale principale).
+  - Restriction de `pseudo_increased_*_spell_damage` : exige `spell_damage_+%` présent sur l'item ou un slot caster (`weapon.wand`, `weapon.staff`, `armour.focus`) afin de ne jamais promouvoir un mod élémentaire isolé sur un anneau/équipement d'attaque.
+  - Échelle de tier relative à `itemLevel < 55` (`tierShift`) sur armes/armures uniquement (désactivée sur `accessory.*` / `jewel` pour éviter de sur-scorer de petits mods isolés en leveling) + repli propre sur les 2 meilleurs filtres pour un Rare si aucun filtre n'atteint `3.0`.
+  - Option `maxRequiredLevel` (`req_filters.filters.lvl.max`) dans `QueryBuilder`, activée par défaut pour les armes de leveling (`reqLvl <= 45`) ayant de bonnes stats et pilotable via override UI (`req.lvl`).
+- **Estimateur "plancher de marché" (`securable`) & plafonnement réaliste de la confiance** (`price-estimator.ts`, `pricecheck-service.ts`, `apps/cli/src/index.ts`) :
+  - Mode `securable` (Instant Buyout) : fenêtre restreinte aux `10` premières offres valides (au plus `max(5, ceil(totalHits * 0.4))` si `totalHits <= 25`) et quantiles pondérés `P20 / P35 / P55` orientés plancher ; conservation de `P25 / P50 / P75` + filtre anti price-fixers pour `online`/`any`.
+  - Seuils de labels recalibrés (`>= 80` Very High, `>= 65` High, `>= 50` Moderate, `>= 30` Low, `< 30` Very Low).
+  - Pénalité de dispersion : plafonnement à `59` (`Moderate`) si `(high - low) / estimated > 1.0`, et à `44` (`Low`) si `> 1.5`.
+  - Plafonnement à `25` (`Very Low`) sans filtre d'affixe/stat, à `45` (`Low`) si `totalHits >= 10000` avec `<= 1` filtre, et sous `80` (`< 90`, `High`) sur un Rare à `< 2` filtres hors filtre primaire d'arme (`PDPS`/`EDPS`/`DPS`).
+- **Tests de régression & vérifications** (`packages/core/test/calibration-regressions.test.ts`, `audit-regressions.test.ts`, `price-estimator.test.ts`) :
+  - Cas réels couverts : Composite Bow iLvl 20 fracturé `72% Phys` (vérification de tous les chemins `desecrated = true` dans `item-parser.ts` — sur la capture de *Pain Blast*, `Gain 5 Life per enemy killed` est un mod Desecrated vert en jeu), Shortbow iLvl 8 fracturé `10% AS`, gants iLvl 34 (`tests_objets_reels/1.txt`), anneau iLvl 20 *Skull Knuckle*, et échantillon asymétrique de 20 offres `securable`.
+  ### Vérifications Calibration pré-Jalon 3
+- `npm run typecheck` OK, `npm test` `75/75` (`10/10` fichiers), `npm run build:overlay` OK, `cargo test` `8/8`.
+
+---
+
+## Jalon 3 — Interface interactive épurée de l'overlay & enrichissements ciblés core (Terminé)
+
+### Ajouts ciblés dans `packages/core`
+- **Filtres devise & fraîcheur dans `QueryBuilder`** (`packages/core/src/trade/query-builder.ts`) :
+  - Ajout de `priceOption?: TradePriceOption` (`'exalted_divine' | 'exalted' | 'divine' | 'chaos' | 'any'`, défaut `'exalted_divine'` → `trade_filters.filters.price.option = 'exalted_divine'`, éliminant le bruit des offres en `1 alch` / `1 chance`).
+  - Ajout de `indexed?: TradeIndexedOption` (`'1hour' | '3hours' | '12hours' | '1day' | '3days' | '1week' | '1month' | 'any'` → `trade_filters.filters.indexed.option`).
+- **Détails complets d'item sur `TradeListing`** (`packages/core/src/trade/trade-client.ts`) :
+  - Conservation de `itemDetails?: TradeListingItemDetails` sur chaque offre retournée par `/api/trade2/fetch` sans appel réseau additionnel : `name`, `typeLine`, `baseType`, `rarity`, `ilvl`, `quality`, `corrupted`, `fractured`, `mirrored`, `sanctified`, `unidentified`, `properties[]` (avec enrichissement DPS / pDPS / eDPS / défenses / Spirit depuis `extended`), et listes complètes `implicitMods[]`, `enchantMods[]`, `fracturedMods[]`, `explicitMods[]`, `desecratedMods[]`, `craftedMods[]`, `runeMods[]`.
+- **Sparkline 7 jours poe.ninja** (`packages/core/src/data/currency-rates.ts`, `packages/core/src/pricing/price-estimator.ts`) :
+  - Extraction via `parsePoeNinjaSparklines` des points 7j et du `%` de variation (`CurrencySparkline`), persistés en cache rétro-compatible dans `CurrencyRatesLoader`, exposés sur `CurrencyRatesSnapshot.sparklines` et relayés sur `DirectCurrencyEstimate.sparkline`.
+
+### Refonte interactive de l'overlay (`apps/overlay/src/` + commandes Rust)
+- **Backend Rust (`apps/overlay/src-tauri/src/lib.rs`, `win32.rs`)** :
+  - Ajout de la commande `set_pinned(bool)` (`OverlayState.is_pinned`) désactivant le masquage sur `WindowEvent::Focused(false)` tant qu'épinglé (avec `Escape` qui ferme toujours l'overlay) + test unitaire `pinned_mode_disables_focus_loss_hiding`.
+  - Ajout de `write_clipboard_text(text)` sur Win32 pour copier fiablement `~price …` depuis WebView2.
+- **Service & réglages persistés (`apps/overlay/src/services/user-settings.ts`, `pricecheck-service.ts`)** :
+  - Persistance `user-settings` via `TauriCacheStorage` : ligue active, devise par défaut, statut par défaut, âge par défaut, tolérance fuzzy (`10%` / `15%` / `20%`), champ masqué optionnel `POESESSID` (jamais loggé, bouton `Effacer`) et import/validation/réinitialisation d'un `meta-weights.json` personnalisé.
+  - Séparation `priceItem` / `repriceItem` / `rerankItem` et exposition `getRateLimitSnapshot()` pour la jauge temps réel.
+- **Composants UI modulaires (`apps/overlay/src/components/`, `utils/filter-state.ts`, `App.tsx`, `styles.css`)** :
+  - `HeaderBar` : barre fine déplaçable (`data-tauri-drag-region`), nom coloré par rareté, sous-titre `<Base> · iLvl <N>`, badges d'état actifs uniquement (`Corrupted`, `Fractured`, `Unidentified`…), boutons Pin / `⚙` / `×`.
+  - `EstimateBanner` : bloc prix unique net (`~18 ex` si `low ≈ high`, sinon `15 – 24 ex` + médiane mise en avant), pastille de confiance compacte (`84%`) avec détail des `reasons[]` et Passe 1/2 au survol/clic, ligne d'actions rapides (`Devise`, `Statut`, `Âge`, `Copier ~price`, `Trade ↗`), et mode `direct-currency` avec taux unitaire, total Stack Size, delta 7j, sparkline SVG inline et bouton `Chercher sur Trade2` (`forceSearch: true`).
+  - `ItemFilterCard` : propriétés clés (`pDPS`/`eDPS`/`DPS`, défenses, `Spirit`, `Req. Level max`) + affichage permanent de tous les mods de l'item (y compris `Empty Prefix/Suffix`), sélection en 1 clic, bornes numériques `min`/`max` inline, mini-badges discrets (`T1`, `Fractured`, `Pseudo`, `Implicit`…) avec breakdown du score au survol, barre de presets 1 clic (`Auto`, `-10%`, `-20%`, `100%`, `Base`) et bouton `↵ Rechercher` mis en surbrillance dès modification (`Entrée` relance la recherche).
+  - `MarketListings` & `ListingInspector` : regroupement des offres par prix exact (`×4 · 15 ex · fourchette d'âge` + pastille fraîcheur + copie `~price` + bouton Œil), sans colonne Vendeur en vue principale, et tiroir d'inspection détaillant l'item en vente (propriétés, iLvl, mods complets, âge, vendeur, pagination `← 1/4 →`).
+  - `FooterBar` & `SettingsDrawer` : pied de page sur une seule ligne (ligue, `1 div = X ex`, mini jauge Rate-Limit vert/ambre/rouge, icône `↻` Sync ; bouton presse-papiers réservé au System Tray) et tiroir `⚙ Réglages`.
+
+### Vérifications Jalon 3
+- `npm run typecheck` (`tsc -b && tsc -p packages/core/tsconfig.pure.json && tsc -p apps/overlay/tsconfig.json`) : OK.
+- `npm test` (`vitest run`) : `78/78` tests passés (`10/10` fichiers).
+- `npm run build:overlay` (`vite build`) : OK.
+- `cargo test` (`apps/overlay/src-tauri/`) : `9/9` tests Rust passés, 0 erreur, 0 warning.
+
+### Passe 3b — Cache recherche 90 s, économie de quota, parsing Œil & lisibilité auto-height (Terminée)
+- **Cache mémoire Trade2 & quota** (`packages/core/src/trade/trade-client.ts`, `search-ladder.ts`, `rate-limiter.ts`, `apps/overlay/src/services/pricecheck-service.ts`) :
+  - Cache LRU en mémoire dans `TradeClient` (`25` entrées max, TTL `90 s`) indexé par `buildSearchCacheKey` (`league`, `status`, `priceOption`, `indexed`, payload JSON), retournant `fromCache: true` avec `0` requête GGG + badge discret `cache` dans `EstimateBanner`.
+  - Suppression du 2e lot de `10` `/api/trade2/fetch` en mode `securable` (`1` seul lot de `10` suffit à l'estimateur plancher et divise par `2` la consommation fetch).
+  - `RateLimitGuard.getAggregateStatus()` + `TradeClient.getRateLimitStatus()` calculent le maximum d'utilisation sur toutes les fenêtres actives (courtes et longues) des policies `search` et `fetch`, avec affichage dynamique du compte à rebours `cooldown Xs` dans `FooterBar` en cas de restriction active.
+- **Robustesse `itemDetails` (bouton Œil)** (`packages/core/src/trade/trade-client.ts`, `apps/overlay/src/components/ListingInspector.tsx`) :
+  - `extractItemDetails` normalise les tableaux de mods sous forme de chaînes ou d'objets (`{ text, description, line, string, label }`), nettoie le markup PoE2 `[id|label]`, accepte les variantes de clés (`implicit`, `explicit`, `extended.mods`, `rawItem.mods`, `itemLevel`, valeurs numériques de propriétés), et `ListingInspector` conserve un fallback sur `listing.item`. Test unitaire dédié sur un payload complet réel de `Sapphire Ring` (`/api/trade2/fetch`).
+- **Formatage uniforme & filtre Devise** (`apps/overlay/src/utils/filter-state.ts`, `EstimateBanner.tsx`, `MarketListings.tsx`, `ListingInspector.tsx`) :
+  - Helper unifié `formatAmountNumber` / `formatCurrencyAmount` (`< 10` → `1` décimale telle que `1.6 ex` / `1.2 div` sans arrondi à `2 ex`, `>= 10` → entier `15 ex`).
+  - Sélecteur de devise déplacé hors de la barre rapide vers `SettingsDrawer` (`Ex / Div` par défaut silencieux ; badge discret affiché dans `EstimateBanner` uniquement si différent de `exalted_divine`).
+- **Lisibilité, zoom UI & hauteur automatique** (`apps/overlay/src/styles.css`, `App.tsx`, `MarketListings.tsx`, `SettingsDrawer.tsx`, `apps/overlay/src-tauri/src/lib.rs`, `win32.rs`, `tauri.conf.json`) :
+  - Typographie portée à `14 px` de base (`~24 px` pour le prix principal) avec largeur par défaut `520 px`, et réglage `Échelle UI` (`90%`, `100%`, `115%`, `130%`) persisté dans `user-settings`.
+  - Redimensionnement automatique via `ResizeObserver` + commande Rust `resize_overlay_height(height, width)` clampée entre `320 px` et `85 %` de la hauteur écran (avec reclampage de position Win32 `clamp_overlay_position_to_bounds` si le bas/droite déborde), et affichage initial du marché limité à `6` paliers avec bouton d'expansion.
+
+### Vérifications Passe 3b
+- `npm run typecheck` : OK.
+- `npm test` (`vitest run`) : `80/80` tests passés (`10/10` fichiers).
+- `npm run build:overlay` (`vite build`) : OK.
+- `cargo test` (`apps/overlay/src-tauri/`) : `10/10` tests Rust passés, 0 erreur, 0 warning.
+
+### Passe 3c — Habillage visuel fidèle à Path of Exile 2 (Terminée)
+- **Polices officielles Fontin & bascule de thème** (`apps/overlay/public/fonts/`, `apps/overlay/src/styles.css`, `user-settings.ts`, `SettingsDrawer.tsx`) :
+  - Intégration locale de `Fontin-SmallCaps.ttf`, `Fontin-Regular.ttf`, `Fontin-Bold.ttf` et `Fontin-Italic.ttf` avec fallback `'Fontin SmallCaps', 'Cinzel', Georgia, serif` / `'Fontin', 'Segoe UI', sans-serif` et `font-variant-numeric: tabular-nums`.
+  - Option persistée `fontStyle` (`Style PoE2 (Fontin)` par défaut vs `Style Moderne (Sans-serif)`) dans `SettingsDrawer`.
+- **Palette, cartouche & géométrie d'infobulle PoE2** (`apps/overlay/src/styles.css`, `App.tsx`, `HeaderBar.tsx`) :
+  - Fond obsidienne `rgba(8, 7, 6, 0.94)`, bordure métallique fine `#3f3524` avec halo subtil teinté par rareté, coins `2px–3px`, séparateurs dégradés centrés (`linear-gradient(90deg, transparent, rgba(168, 138, 78, 0.55), transparent)`).
+  - Cartouche d'en-tête teintée par rareté (`Rare` `#ffff77`, `Unique` `#af6025`, `Magic` `#8888ff`, `Currency` `#aa9e82`, `Gem` `#1ba29b`) avec ornements CSS discrets, propriétés en `#8f887a`, mods en bleu PoE `#8888ff`, Fractured `#a29162`, Desecrated `#6bc477`, Corrupted `#d20000`.
+- **Repères `P1..P9` / `S1..S9` & icônes de devises officielles** (`apps/overlay/src/utils/filter-state.ts`, `currency-icons.ts`, `CurrencyIcon.tsx`, `EstimateBanner.tsx`, `MarketListings.tsx`, `ListingInspector.tsx`, `FooterBar.tsx`) :
+  - Repères de marge gauche alignés (`P1..P9` cuivre `#d17447`, `S1..S9` bleu acier `#6b9ad9`, `Imp`, `Frac`, `Σ`) et surbrillance dorée/cuivrée (`rgba(196, 154, 69, 0.14)` + bordure `#c8a858`) sur les affixes sélectionnés.
+  - Résolution des icônes `https://web.poecdn.com/...` (`18×18 px`, fallback texte propre si hors ligne) depuis `trade2-data-static.json` dans `EstimateBanner`, `MarketListings`, `ListingInspector` et `FooterBar` (`1 div = X ex`), ainsi que rendu complet façon tooltip PoE2 sur le tiroir d'inspection `👁`.
+
+### Vérifications Passe 3c
+- `npm run typecheck` : OK.
+- `npm test` (`vitest run`) : `80/80` tests passés (`10/10` fichiers).
+- `npm run build:overlay` (`vite build`) : OK.
+- `cargo test` (`apps/overlay/src-tauri/`) : `10/10` tests Rust passés, 0 erreur, 0 warning.
+
+### Ajustements post-tests terrain (*Pain Blast*) (Terminés)
+- **Séparation Sélection vs Tolérance (`ItemFilterCard.tsx`, `filter-state.ts`, `App.tsx`, `styles.css`)** :
+  - Deux groupes distincts dans la barre d'outils : **Sélection** (`↺ Auto`, `Base`) et **Tolérance** toujours active (`Exact`, `-10%`, `-20%`, avec tolérance par défaut immédiatement surlignée à l'ouverture).
+  - Clic sur `Exact`, `-10%`, `-20%` ou `Base` recalcule les bornes et relance immédiatement la recherche (cache `90 s` exploité) sans état de closure obsolète, tandis que le cochage individuel de mods ou l'édition `min`/`max` laisse le bouton manuel `↵ Rechercher` actif.
+- **Anti double-filtrage `PDPS`/`EDPS`/`DPS` + `AttacksPerSecond`** (`packages/core/src/scoring/mod-ranking.ts`, `calibration-regressions.test.ts`) :
+  - `AttacksPerSecond` n'est plus pré-coché automatiquement lorsqu'une arme d'attaque sélectionne déjà `PDPS`, `EDPS` ou `DPS`, sauf si le mod local `increased Attack Speed` est très haut tier (`T1` / `T2` ou `>= 18 %`) ; la propriété `APS` reste affichée et cochable en 1 clic.
+- **Qualité (`Q%`) & `pDPS (Q20)` dans l'inspecteur 👁** (`apps/overlay/src/components/ListingInspector.tsx`, `styles.css`) :
+  - Affiche systématiquement `Quality: +X%` (ou `Quality: 0%` discret sur les armes/armures avec pDPS/défenses) et libelle `pDPS (Q20)` lorsque l'objet inspecté est en dessous de `20 %` de qualité.
+- **Drag natif Tauri, transparence des mods inclus, défaut `Exact` + `any` & bouclier `chance` (`capabilities/default.json`, `App.tsx`, `ItemFilterCard.tsx`, `EstimateBanner.tsx`, `query-builder.ts`, `price-estimator.ts`)** :
+  - Permission `core:window:allow-start-dragging` + `getCurrentWindow().startDragging()` sur `onMouseDown` de l'en-tête (`cursor: grab` / `grabbing`).
+  - Mise en évidence secondaire (`mod-row-included` + badge `→ pDPS` / `→ Rés.` / `→ Vie`, etc.) des mods déjà agrégés dans une propriété ou un pseudo-mod actif (y compris `fractured` et `implicit`).
+  - Suppression de `Base`, défaut `defaultFuzzyPct = 0` (`Exact`) avec options `0% / 5% / 10% / 15%` et relance immédiate sur `-5% / -10% / -15%`, plus largeur auto ajustée du sélecteur d'âge (`7j`).
+  - `priceOption` par défaut repassé à `'any'`, bouclier anti-devises mal triées (`1 chance` / `annul` / etc. > `2.5×` devise courante ou `1 chance` sur `>= 10000` hits → `excludedCount`) et `nativeFloorPrice` (`>= 60 %` du plancher dans une devise non-`exalted` → affichage `~1 alch (1.5 ex)` et copie `~price 1 alch`).
+
+- **Correctifs *Fate Barb* (déduplication `Σ` / mods bruts, tri `MARCHÉ` & ligatures `Fontin`)** (`filter-state.ts`, `mod-ranking.ts`, `query-builder.ts`, `styles.css`, `apps/overlay/test/filter-state.test.ts`) :
+  - `buildInitialFilterRows` et `toggleFilterRow` imposent une exclusion mutuelle stricte entre propriétés/`Σ` pseudo-mods actifs et leurs mods bruts couverts (y compris lorsque `allowWeight2: false` simplifie `pseudo_adds_*` vers `explicit.stat_*`), et `buildFilterOverrides` n'émet plus de `enabled: false` parasite sur un mod déjà couvert par son parent actif.
+  - `groupMarketListings` trie systématiquement les paliers du tableau `MARCHÉ` par `priceInExalted` croissant (`5 ex < 4 chaos < 17 chaos`).
+  - Désactivation des ligatures (`font-variant-ligatures: none; font-feature-settings: "liga" 0, "clig" 0;`) sur le thème `Fontin` pour corriger `ffi` (`2 Empty Suffixes`).
+
+- **Blindage anti-ban 600 s, résilience UI et filtres crafteur** (`rate-limiter.ts`, `search-ladder.ts`, `query-builder.ts`, `trade-client.ts`, `FooterBar.tsx`, `EstimateBanner.tsx`, `ItemFilterCard.tsx`, `pricecheck-service.ts`, `filter-state.ts`, `App.tsx`) :
+  - `RateLimitGuard` synchronise systématiquement tous les paliers (`court`/`moyen`/`long`) et toutes les règles via `Math.max(localHits, serverHits)` pour refléter les requêtes hors overlay, persiste les fenêtres glissantes longues dans `exportState`/`importState`, et applique une marge anti-ban `headroom = 1` pour tout palier `maxHits >= 3` afin de bloquer localement en `428` ou attendre `<= 5 s` avant le `429` de `600 s`.
+  - `SearchLadder` modère la Passe 2 (`totalHits <= 1` et utilisation max `< 0.50` sur tous les paliers search).
+  - La jauge de `FooterBar` expose le pire taux sur tous les paliers `search` + `fetch` avec tooltip détaillé (`ip 4/12 (60s) · 18/30 (300s)`).
+  - Lorsqu'un `Alt+E` réussit le parsing/scoring mais que l'appel Trade2 échoue (`429`, `428`, réseau), `OverlayPricecheckService.repriceItem` conserve l'item et les filtres complets en affichant l'erreur dans `EstimateBanner` avec bouton `Réessayer`.
+  - Filtres crafteur : lignes `Empty Prefix` / `Empty Suffix` cliquables (`pseudo.pseudo_number_of_empty_prefix_mods` / `_suffix_mods`, éditables), puces `Base` (`resolveExactBaseType`) et `iLvl` (pré-cochées automatiquement sur base blanche `Normal`, `Magic iLvl >= 75` ou fracturée sans gros DPS), et sélecteur de `Rareté` (`nonunique` par défaut sur Rare/Magic, `normal` sur blanche, `unique` sur Unique).
+  - Vérifications : `npm run typecheck` OK (`tsc -b && tsc -p packages/core/tsconfig.pure.json && tsc -p apps/overlay/tsconfig.json`), `npm test` `91/91` (`11/11` fichiers), `npm run build:overlay` OK, `cargo test` `10/10`.
+
+---
+
+## Jalon 4 — Moteur & CLI `meta-sync` et synchronisation distante dans l'overlay (Terminé)
+
+### Modules implémentés
+- **Schéma versionné & validation `MetaWeights`** (`packages/core/src/scoring/meta-weights-schema.ts`, `default-meta-weights.ts`, `mod-ranking.ts`) :
+  - Format normalisé `version: 1`, `league`, `generatedAt`, `source` (`"default" | "meta-sync" | "custom"`), `slotTagWeights`, `statOverrides`, `notes?`, `sampleSummary?`.
+  - Validation stricte `validateMetaWeights(raw)` sans dépendance externe : rejet propre des payloads invalides/obsolètes (`version !== 1`, types incorrects, `NaN`/`Infinity`), clamp des poids dans `[-3.0, +4.0]`, et repli automatique sur `DEFAULT_META_WEIGHTS.slotTagWeights` pour toute catégorie manquante.
+  - Validation `validateMetaOverridesFile(raw)` pour l'overlay manuel optionnel `meta-overrides.json`.
+- **Calibrateur pur par lift marché** (`packages/core/src/scoring/meta-calibrator.ts`) :
+  - `calibrateMetaWeights(snapshot, baseWeights, options)` résout les mods de `TradeListing.itemDetails` via `StatMatcher`, calcule le lift lissé de Laplace $\log_2((p_{\text{high}} + \varepsilon)/(p_{\text{low}} + \varepsilon))$ à partir du support `minSupport` (défaut `3`), génère les `statOverrides` bornés dans `[-2.0, +3.5]` et ajuste les `slotTagWeights` par famille (`Life`, `Defences`, `Resistance`, `Speed`, `Critical`, `Gem`, `Spirit`, `Damage`, `Minion`, `Rarity`, `Attribute`, `Mana`, etc.).
+  - Lissage avec les priors (`alpha = 0.45` par défaut : `prior * (1 - alpha) + measured * alpha`), fusion optionnelle de `meta-overrides.json` et production du rapport structuré `MetaCalibrationReport` (tailles d'échantillons, Top 5 stats en hausse vs priors « stars de la méta », Top 3 stats dévalorisées, deltas par tag).
+- **Collecteur résilient & CLI `meta-sync`** (`apps/cli/src/meta-sync.ts`, `apps/cli/src/index.ts`) :
+  - Commande `npm run cli -- meta-sync` avec options `--league`, `--slots` (15 grands slots rares par défaut), `--high-min-div` (défaut `1`, converti si besoin via `CurrencyRatesLoader`), `--low-max-ex` (défaut `5`), `--out` (`meta-weights.json`), `--report` (`meta-report.md`), `--from-snapshot` (`0` appel réseau), `--delay-ms` (défaut `2500 ms`), `--overrides` et `--fresh`.
+  - Sauvegarde incrémentale après chaque lot/slot dans `.cache/meta-sync-snapshot-<league>.json` et reprise transparente après `428`/`429` ou `SIGINT`.
+- **Synchronisation distante optionnelle dans l'overlay** (`apps/overlay/src/services/user-settings.ts`, `pricecheck-service.ts`, `SettingsDrawer.tsx`, `App.tsx`, `styles.css`) :
+  - Persistance de `remoteMetaWeightsUrl` dans `user-settings` (vide par défaut, validation `http`/`https`) avec champ `URL distante (meta-weights.json)`, bouton `Mettre à jour` et statut discret (`source`, `league`, `generatedAt`) dans `⚙ Réglages`.
+  - Au démarrage, si une URL est configurée et que le cache `meta-weights-remote` dépasse `24 h`, téléchargement en arrière-plan via `TauriHttpTransport`, validation `validateMetaWeights`, application immédiate avec re-ranking si un objet est affiché, et repli silencieux sur le cache local ou `DEFAULT_META_WEIGHTS` en cas d'erreur.
+- **Tests & vérifications Jalon 4** :
+  - `packages/core/test/meta-calibrator.test.ts` (`5` tests) et `apps/overlay/test/user-settings.test.ts` (`3` tests).
+  - Test live `meta-sync --slots accessory.amulet,armour.boots` (collecte live `accessory.amulet` `10H/10L`, gestion résiliente d'un `429` sur `armour.boots` avec sauvegarde du snapshot dans `.cache/meta-sync-snapshot-conquerors-of-wraeclast.json`), suivi de `--from-snapshot` hors ligne (`0` requête réseau) générant `meta-weights.json` et `meta-report.md`.
+  - `npm run typecheck` (`tsc -b && tsc -p packages/core/tsconfig.pure.json && tsc -p apps/overlay/tsconfig.json`) : OK.
+  - `npm test` (`vitest run`) : `99/99` tests passés (`13/13` fichiers).
+  - `npm run build:overlay` (`vite build`) : OK.
+  - `cargo test` (`apps/overlay/src-tauri/`) : `11/11` tests Rust passés.
+
+- **Extension Endgame PoE2 (`map.*`, `sanctum.relic`, `flask.charm`)** (`item-parser.ts`, `mod-ranking.ts`, `default-meta-weights.ts`, `query-builder.ts`, `meta-calibrator.ts`, `apps/cli/src/meta-sync.ts`, `apps/overlay/src/utils/filter-state.ts`, `packages/core/test/endgame-items.test.ts`) :
+  - **Parsing & catégories Trade2** : alignement complet `map.waystone`, `map.tablet`, `map.logbook`, `map.barya`, `map.ultimatum`, `sanctum.relic`, `flask.charm`, extraction de `deliriumPct` (`enchant.stat_1715784068`), `tabletUses` (`# uses remaining` / `# Maps in Range`), `numberOfTrials`, `ultimatumHint` (`Victorious | Cowardly | Deadly`), et promotion automatique vers la catégorie `sanctum` en mode `Ctrl+Alt+C` sur `sanctum.relic`.
+  - **`modRanking` & `DEFAULT_META_WEIGHTS`** : levée de l'exclusion pour `map.tablet`, `sanctum.relic` (section `sanctum` scorée) et `flask.charm` avec poids initiaux et `statOverrides` dédiés, conservation des mods positifs sur items Magic 2 mods (`map.tablet`, `sanctum.relic`, `flask.charm`), et sélection structurelle sur `map_filters` (+ Delirium) pour `map.waystone` sans scorer les mods de danger de map.
+  - **`QueryBuilder`** : support complet de `map_filters` (`map_tier`, `map_iiq`, `map_iir`, `map_packsize`, `map_rare_monsters`, `map_magic_monsters`, `map_bonus`, `map_revives`, `ultimatum_hint`), `misc_filters.corrupted` sur Waystones, `query.type` + `misc_filters.area_level` sur Logbooks/Barya/Ultimatum, et `query.type` exact sur Tablettes/Reliques/Charms.
+  - **`meta-sync` & `meta-calibrator`** : ajout de `map.tablet`, `sanctum.relic`, `flask.charm` (`rarity: 'nonunique'`, seuils adaptés `>= 20 ex` / `1–3 ex`) et `map.waystone` T15–T16 (`>= 15 ex` / `1–3 ex`) avec section dédiée `## Waystones T15–T16` dans `meta-report.md` et calibrage `slotTagWeights['map.waystone']`.
+  - Vérifications : `packages/core/test/endgame-items.test.ts` (`5` tests), `npm run typecheck` OK, `npm test` `104/104` (`14/14` fichiers), `npm run build:overlay` OK, `cargo test` `11/11`.
+
+- **Calibration statistique `meta-calibrator.ts` & collecte `meta-sync.ts` durcies** (`meta-calibrator.ts`, `query-builder.ts`, `apps/cli/src/meta-sync.ts`, `apps/cli/src/index.ts`, `packages/core/test/meta-calibrator.test.ts`) :
+  - **Support symétrique & séparation stricte des signes** : éligibilité par support total `(highCount + lowCount) >= minSupport` (défaut `5`) pour capter les vrais malus issus de la tranche `low` (`Life Regeneration`, `Light Radius`, `Accuracy Rating`), et séparation stricte dans `topRising` (`score > 0 && override > 0`) vs `topFalling` (`score < 0 && override < 0`).
+  - **Magnitude des rolls & shrinkage** : bonus de magnitude (`log2(medianHigh / max(medianLow, 1))`, borné dans `[0, +1.5]`) dès `>= 3` occurrences numériques par tranche (préservant `+Spirit`, `+Projectile Skills`, `Rarity`, `Physical Damage` face aux bas rolls à `1–5 ex`) et amortissement `shrinkage = n / (n + 10)` sur les petits échantillons.
+  - **Échantillons endgame représentatifs** : filtre `iLvl >= 78` (`--min-ilvl`, désactivé sur tablettes/reliques/charms/waystones), tri `sort: { indexed: "desc" }`, seuil high par défaut `--high-min-div 3` (repli automatique à `1 div` si `< 15` résultats), et `--sample-size 30` items par tranche (`1` `/search` + `3` lots de `10` `/fetch`).
+  - **Tolérance batch rate-limit & diagnostic auth** : `RateLimitGuard({ maxWaitMs: 65000 })` avec attente polie loggée (`Pause rate-limit de Xs...`, abandon/sauvegarde uniquement si cooldown `> 90 s`), et affichage explicite `Auth : POESESSID actif` ou `Auth : Anonyme (IP)` au démarrage.
+  - Vérifications : test live `meta-sync --slots weapon.crossbow,accessory.amulet --force` (`60H/60L` collectés en `44 s`, `0` 429) ; `npm run typecheck` OK ; `npm test` `105/105` (`14/14` fichiers) ; `npm run build:overlay` OK ; `cargo test` `11/11`.
+
+- **Complément anti-bruit `meta-sync` & `meta-calibrator.ts`** (`meta-calibrator.ts`, `apps/cli/src/meta-sync.ts`, `apps/cli/src/index.ts`, `packages/core/test/meta-calibrator.test.ts`) :
+  - **Échantillon élargi & couloir de prix propre** : `--sample-size 80` par défaut (jusqu’à `100` max, `1` `/search` + lots de `10` `/fetch` avec pauses polies), `--high-max-div 25` (`3–25 div` sur équipements), `misc_filters.filters.mirrored = { option: "false" }` sur les deux tranches, et priorité `indexed: "1day"` avec repli automatique sur `"3days"` uniquement si `totalHits < 40`.
+  - **Déduplication par vendeur & support adaptatif** : `deduplicateListingsBySeller` plafonne à `1` item par vendeur (`accountName`, configurable via `maxItemsPerSeller`) par tranche avant comptage, `minSupport` s’adapte dynamiquement (`Math.max(5, Math.round(effectiveN * 0.08))`), et `meta-report.md` affiche les effectifs post-déduplication + doublons vendeur écartés.
+  - **Fusion multi-jours hors ligne** : `--merge-snapshots <a.json,b.json>` (`mergeMetaSnapshots`) fusionne plusieurs snapshots en dédupliquant par `listing.id` et vendeur pour atteindre `200+` items/slot sans appel réseau.
+  - Vérifications : test `--merge-snapshots` hors ligne OK, `npm run typecheck` OK, `npm test` `106/106` (`14/14` fichiers), `npm run build:overlay` OK, `cargo test` `11/11`.
+
+- **Correctifs endgame `sanctum.relic`, `map.waystone`, `map.tablet` & calibration additive** (`stat-matcher.ts`, `item-parser.ts`, `meta-calibrator.ts`, `apps/cli/src/index.ts`, `apps/cli/src/meta-sync.ts`, `packages/core/test/endgame-items.test.ts`, `meta-calibrator.test.ts`) :
+  - **Matching `sanctum.*` sur Reliques** : `StatMatcher` résout `['sanctum', 'explicit']` dès que `itemCategory === 'sanctum.relic'` et `sectionCategory === 'explicit'` (couvrant les `explicitMods` Trade2 des reliques et les templates `metres?` / `(Gold Piles)`), faisant passer la couverture de `sanctum.relic` sur le snapshot `80H/80L` de `3` à `23` stats éligibles (`#% to Honour Resistance` `+3.29`, `#% increased maximum Honour` `+2.40`).
+  - **Propriétés Waystones PoE2** : support complet de `Monster Rarity` (`rareMonsters`), `Monster Effectiveness` (`magicMonsters`), `Pack Size`, `Monster Level`, `Revives Available` (y compris `0` sur T15/T16 6-mods), `Item Quantity` et `Delirium %` dans `item-parser.ts` et `analyzeWaystoneSample`.
+  - **Support sparsifié & calibration additive** : `minSupport = Math.max(4, Math.round(effectiveN * 0.05))` sur `map.tablet` et `sanctum.relic` ; ajustement additif borné `clamp(prior + alpha * measured, -3.0, 4.0)` (`statAlpha = 0.40`, `tagAlpha = 0.50`) ; exclusion de `damage ... taken`, `take ... damage`, `recouped` et `reflect*` de la famille `Damage` ; alias CLI `--refresh` et suivi `collectionParams` par slot dans le snapshot.
+  - Vérifications : régénération hors ligne complète sur `.cache/meta-sync-snapshot-conquerors-of-wraeclast.json` (`18` slots `80H/80L` + `map.waystone`), `npm run typecheck` OK, `npm test` `108/108` (`14/14` fichiers), `npm run build:overlay` OK, `cargo test` `11/11`.
+
+### Prochaine étape
+- **Terrain & Tag Release** : `git tag v0.2.0 && git push origin v0.2.0` pour déclencher la publication GitHub Release, et validation en jeu sur l'installeur NSIS.
+
+---
+
+## Jalon 5 — Packaging Release Windows Tauri v2 (NSIS) & Automatisation GitHub Actions (Terminé)
+
+### Modules & configurations implémentés
+- **Packaging Tauri v2 & icônes (`apps/overlay/src-tauri/tauri.conf.json`, `icons/`, `src/http.rs`)** :
+  - Identité release alignée sur `1.0.0` (`productName: "PoE2 Pricecheck"`, `identifier: "com.poe2pricecheck.overlay"`), icônes multi-résolutions obsidienne/or régénérées via `tauri icon` (`32x32.png`, `64x64.png`, `128x128.png`, `128x128@2x.png`, `icon.png`, `icon.ico`), et cible Windows `targets: ["nsis"]` (`installMode: "currentUser"`, `webviewInstallMode: "downloadBootstrapper"` léger).
+  - Vérification `TauriHttpTransport` / `http.rs` : `validate_request_url` valide `http://`/`https://` sans restriction bloquante sur `raw.githubusercontent.com` et `gist.githubusercontent.com` (+ test unitaire dédié).
+  - Scripts racine dans `package.json` : `build:release` (`tsc -b` + `tauri build`) et `meta:validate` (`scripts/validate-meta-weights.ts` vérifiant `validateMetaWeights` et la couverture minimale `--min-slots`, défaut `15`).
+- **Zéro configuration pour les utilisateurs (`apps/overlay/src/services/meta-weights-bundle.ts`, `user-settings.ts`, `pricecheck-service.ts`, `SettingsDrawer.tsx`, `App.tsx`)** :
+  - Fallback hors ligne embarqué : `BUNDLED_META_WEIGHTS` charge et valide `meta-weights.json` directement dans le bundle Vite de l'overlay (`tsconfig.pure.json` conservé intact dans `packages/core`).
+  - URL distante par défaut : `https://raw.githubusercontent.com/kariamoss/poe2-overlay-pricing/meta-data/meta-weights.json` dans `DEFAULT_USER_SETTINGS`, tout en restant modifiable ou vidable (chaîne vide persistée) dans `⚙ Réglages`.
+- **Garde-fous CI `meta-sync` (`apps/cli/src/meta-sync.ts`, `apps/cli/src/index.ts`, `apps/cli/test/meta-sync-ci.test.ts`)** :
+  - Ajout de `--min-slots <n>` (défaut `15`) et `--ci` avec `calibrateAndWriteOutputs` et `isHttp403Error` : en mode `--ci`, un HTTP `403` (challenge Cloudflare) logue un diagnostic explicite et termine en erreur sans écraser `meta-weights.json`, et `--out` n'est écrit que si `>= minSlots` sont collectés et `validateMetaWeights` réussit.
+  - `User-Agent` GGG explicite : `OAuth poe2-local-pricecheck/1.0.0 (contact: kariamoss@users.noreply.github.com)`.
+- **Workflows GitHub Actions (`.github/workflows/meta-sync.yml`, `.github/workflows/release.yml`) & `cheatsheet_poe2_pricecheck.md`** :
+  - `meta-sync.yml` : cron hebdomadaire (`0 4 * * 1`) + `workflow_dispatch` (`league`, `sample_size`, `slots`), secret `POE_SESSID`, upload artifacts `meta-report.md` + snapshot (14 jours), validation `meta:validate` et publication sur la branche orpheline `meta-data` (`chore(meta): sync <league> [skip ci]`).
+  - `release.yml` : déclenché sur tags `v*` ou `workflow_dispatch` (`windows-latest`), sync optionnel depuis `origin/meta-data`, `meta:validate`, `typecheck`, `npm test`, `cargo test`, `npm run build:release`, génération `SHA256SUMS.txt` / `.sha256` et publication GitHub Release via `softprops/action-gh-release@v2`.
+
+### Vérifications Jalon 5
+- `npm run meta:validate` : OK (`meta-weights.json` v1, `source=meta-sync`, ligue `Conquerors of Wraeclast`, `37` slots dont `19` analysés, `115` overrides).
+- `npm run typecheck` (`tsc -b && tsc -p packages/core/tsconfig.pure.json && tsc -p apps/overlay/tsconfig.json`) : OK.
+- `npm test` (`vitest run`) : `112/112` tests passés (`15/15` fichiers).
+- `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` : `12/12` tests Rust passés.
+- `npm run build:release` : OK (`PoE2 Pricecheck_0.1.0_x64-setup.exe`, `3 419 696` octets sous `apps/overlay/src-tauri/target/release/bundle/nsis/`).
