@@ -8,13 +8,17 @@ import {
   type ParsedItem,
   type ParsedMod,
 } from '../parser/item-parser.js';
-import { evaluatePseudoMods } from '../parser/pseudo-mods.js';
+import {
+  evaluatePseudoMods,
+  type EquipmentPropertyKey,
+} from '../parser/pseudo-mods.js';
 import {
   StatMatcher,
   stripPoE2GlossaryMarkup,
   stripTrailingModSuffixes,
   type StatMatch,
 } from '../parser/stat-matcher.js';
+import type { FilterOverride } from '../trade/query-builder.js';
 import { DEFAULT_META_WEIGHTS } from './default-meta-weights.js';
 import { classifyStatTagFamilies } from './meta-calibrator.js';
 import type { MetaWeights } from './meta-weights-schema.js';
@@ -961,6 +965,26 @@ function buildStatDeltas(
   return deltas;
 }
 
+function normalizeWellStatMatchToExplicit(match: StatMatch | null): StatMatch | null {
+  if (!match) {
+    return null;
+  }
+  if (!match.statId.startsWith('desecrated.')) {
+    return match;
+  }
+  return {
+    ...match,
+    statId: `explicit.${match.statId.slice('desecrated.'.length)}`,
+    category: 'explicit',
+  };
+}
+
+function normalizeWellStatId(statId: string): string {
+  return statId.startsWith('desecrated.')
+    ? `explicit.${statId.slice('desecrated.'.length)}`
+    : statId;
+}
+
 /**
  * Cleans OCR-scanned Well of Souls mod lines, resolves them via `StatMatcher`,
  * scores each choice with `metaWeights`, clones and simulates the resulting item
@@ -978,14 +1002,21 @@ export function evaluateWellOfSoulsOptions(
     cleaned: cleanOcrModLine(raw),
   }));
 
-  const matches = cleanedLines.map(({ cleaned }) =>
-    cleaned
-      ? statMatcher.matchTextFuzzy(cleaned, {
-          sectionCategory: 'desecrated',
-          itemCategory: item.category,
-        })
-      : null,
-  );
+  const matches = cleanedLines.map(({ cleaned }) => {
+    if (!cleaned) {
+      return null;
+    }
+    const rawMatch =
+      statMatcher.matchTextFuzzy(cleaned, {
+        sectionCategory: 'explicit',
+        itemCategory: item.category,
+      }) ??
+      statMatcher.matchTextFuzzy(cleaned, {
+        sectionCategory: 'desecrated',
+        itemCategory: item.category,
+      });
+    return normalizeWellStatMatchToExplicit(rawMatch);
+  });
 
   const slotAffixType = inferDesecratedSlotAffixType(item, matches);
   const categoryTagWeights = metaWeights.slotTagWeights[item.category] ?? {};
@@ -1118,4 +1149,242 @@ export function evaluateWellOfSoulsOptions(
     options: evaluated,
     recommendedOption,
   };
+}
+
+export interface BuildWellSimulatedOverridesOptions {
+  baseItem: PoE2Item;
+  option: WellOfSoulsOption;
+  baseOverrides: FilterOverride[];
+  baseFuzzyPct: number;
+  baseRanking?: ItemRankingResult;
+  /** Optional explicit tolerance for the added candidate mod (defaults to -10% when baseFuzzyPct is 0) */
+  candidateFuzzyPct?: number;
+}
+
+const WELL_EQUIPMENT_PROP_KEYS: EquipmentPropertyKey[] = [
+  'PDPS',
+  'EDPS',
+  'DPS',
+  'Armour',
+  'EvasionRating',
+  'EnergyShield',
+  'Ward',
+  'Spirit',
+  'AttacksPerSecond',
+  'CriticalStrikeChance',
+];
+
+function applyWellFuzzyMin(value: number, fuzzyPct: number, decimalPrecision = false): number {
+  const pct = Math.min(0.99, Math.max(0, fuzzyPct));
+  if (decimalPrecision) {
+    const factor = value >= 0 ? 1 - pct : 1 + pct;
+    return Math.floor((value * factor + Number.EPSILON) * 100) / 100;
+  }
+  if (value >= 0) {
+    const floored = Math.floor(value * (1 - pct));
+    if (value >= 1 && floored < 1) {
+      return 1;
+    }
+    return floored;
+  }
+  return Math.floor(value * (1 + pct));
+}
+
+function getItemEquipmentPropertyValue(item: PoE2Item, key: EquipmentPropertyKey): number {
+  const np = item.normalizedProperties;
+  switch (key) {
+    case 'PDPS':
+      return np.normalizedPdps ?? np.pdps ?? 0;
+    case 'EDPS':
+      return np.edps ?? 0;
+    case 'DPS':
+      return np.normalizedTotalDps ?? np.totalDps ?? 0;
+    case 'Armour':
+      return np.normalizedArmour ?? np.armour ?? 0;
+    case 'EvasionRating':
+      return np.normalizedEvasionRating ?? np.evasionRating ?? 0;
+    case 'EnergyShield':
+      return np.normalizedEnergyShield ?? np.energyShield ?? 0;
+    case 'Ward':
+      return np.normalizedWard ?? np.ward ?? 0;
+    case 'Spirit':
+      return np.spirit ?? 0;
+    case 'AttacksPerSecond':
+      return np.attacksPerSecond ?? 0;
+    case 'CriticalStrikeChance':
+      return np.criticalStrikeChance ?? 0;
+  }
+}
+
+/**
+ * Builds Trade2 `FilterOverride[]` for a simulated Well of Souls option based strictly
+ * on the user's currently active overlay filters (`baseOverrides`):
+ * - Keeps checked/unchecked base filters and their bounds untouched.
+ * - Updates any active parent pseudo-mod (`pseudo_total_life`, `pseudo_total_elemental_resistance`, ...)
+ *   or active equipment property (`PDPS`, `EDPS`, `DPS`, defences) when the candidate mod feeds it.
+ * - Otherwise adds the unveiled candidate mod directly.
+ * - Uses `-10%` fuzzy margin on the added candidate delta/value when `baseFuzzyPct === 0`,
+ *   or respects `baseFuzzyPct` when the user already picked `-5%` / `-10%` / `-15%`.
+ * - Explicitly disables any auto-selected filters in `option.simulatedRanking` not present in `baseOverrides`.
+ */
+export function buildWellSimulatedOverrides(
+  options: BuildWellSimulatedOverridesOptions,
+): FilterOverride[] {
+  const { baseItem, option, baseOverrides, baseFuzzyPct, baseRanking } = options;
+  const candidateFuzzyPct =
+    options.candidateFuzzyPct !== undefined
+      ? Math.min(0.99, Math.max(0, options.candidateFuzzyPct))
+      : baseFuzzyPct > 0
+        ? Math.min(0.99, baseFuzzyPct)
+        : 0.1;
+
+  const resultMap = new Map<string, FilterOverride>();
+  for (const ov of baseOverrides) {
+    const normalizedId = normalizeWellStatId(ov.id);
+    resultMap.set(normalizedId, { ...ov, id: normalizedId });
+  }
+
+  const candidateMod = option.simulatedItem.mods.find(
+    (m) =>
+      m.section === 'desecrated' &&
+      !m.unrevealed &&
+      (!option.statMatch ||
+        (m.statMatch && normalizeWellStatId(m.statMatch.statId) === normalizeWellStatId(option.statMatch.statId))),
+  );
+  const candidateValues = candidateMod?.statMatch?.values ?? option.statMatch?.values ?? [];
+  const candidateScalar =
+    candidateValues.length >= 2
+      ? (candidateValues[0]!.value + candidateValues[1]!.value) / 2
+      : candidateValues[0]?.value;
+  const normalizedCandidateStatId = option.statMatch
+    ? normalizeWellStatId(option.statMatch.statId)
+    : undefined;
+
+  const basePseudos = baseRanking?.pseudoEvaluation.pseudoMods ?? evaluatePseudoMods(baseItem).pseudoMods;
+  const basePseudoValueMap = new Map<string, number>();
+  for (const pseudo of basePseudos) {
+    basePseudoValueMap.set(pseudo.id, pseudo.value);
+  }
+
+  const baseModStatIdByModId = new Map<string, string>();
+  for (const m of baseItem.mods) {
+    if (m.statMatch?.statId) {
+      baseModStatIdByModId.set(m.id, normalizeWellStatId(m.statMatch.statId));
+    }
+  }
+
+  let coveredByActiveParent = false;
+
+  for (const simPseudo of option.simulatedRanking.pseudoEvaluation.pseudoMods) {
+    const fedByCandidate = Boolean(
+      (candidateMod && simPseudo.sourceModIds.includes(candidateMod.id)) ||
+        (normalizedCandidateStatId &&
+          simPseudo.sourceHashes.some((h) => normalizeWellStatId(h) === normalizedCandidateStatId)),
+    );
+    if (!fedByCandidate) {
+      continue;
+    }
+    const existingOv = resultMap.get(simPseudo.id);
+    if (existingOv) {
+      if (existingOv.enabled !== true) {
+        continue;
+      }
+      const prevVal = basePseudoValueMap.get(simPseudo.id) ?? 0;
+      const delta = simPseudo.value - prevVal;
+      if (delta > 0) {
+        if (typeof existingOv.min === 'number' && Number.isFinite(existingOv.min)) {
+          existingOv.min = existingOv.min + applyWellFuzzyMin(delta, candidateFuzzyPct);
+        } else {
+          existingOv.min = applyWellFuzzyMin(simPseudo.value, candidateFuzzyPct);
+        }
+        coveredByActiveParent = true;
+      }
+      continue;
+    }
+
+    // Newly created visible pseudo-mod (e.g., pseudo_total_life when base ring had 0 life)
+    if (!simPseudo.hidden && simPseudo.value > 0) {
+      const hasExplicitlyDisabledSource = simPseudo.sourceModIds.some((modId) => {
+        if (candidateMod && modId === candidateMod.id) {
+          return false;
+        }
+        const srcStatId = baseModStatIdByModId.get(modId);
+        return srcStatId !== undefined && resultMap.get(srcStatId)?.enabled === false;
+      });
+      if (!hasExplicitlyDisabledSource) {
+        resultMap.set(simPseudo.id, {
+          id: simPseudo.id,
+          enabled: true,
+          min: applyWellFuzzyMin(simPseudo.value, candidateFuzzyPct),
+        });
+        coveredByActiveParent = true;
+      }
+    }
+  }
+
+  for (const propKey of WELL_EQUIPMENT_PROP_KEYS) {
+    const link = option.simulatedRanking.pseudoEvaluation.propertyLinks[propKey];
+    const feedsLink = Boolean(
+      link &&
+        ((candidateMod && link.sourceModIds.includes(candidateMod.id)) ||
+          (normalizedCandidateStatId &&
+            link.sourceHashes.some((h) => normalizeWellStatId(h) === normalizedCandidateStatId))),
+    );
+    const prevProp = getItemEquipmentPropertyValue(baseItem, propKey);
+    const nextProp = getItemEquipmentPropertyValue(option.simulatedItem, propKey);
+    const delta = nextProp - prevProp;
+    if (!feedsLink && delta <= 0.05) {
+      continue;
+    }
+    const existingOv = resultMap.get(propKey);
+    if (!existingOv || existingOv.enabled !== true) {
+      continue;
+    }
+    if (delta > 0) {
+      const isDecimal = propKey === 'AttacksPerSecond' || propKey === 'CriticalStrikeChance';
+      if (typeof existingOv.min === 'number' && Number.isFinite(existingOv.min)) {
+        const added = applyWellFuzzyMin(delta, candidateFuzzyPct, isDecimal);
+        existingOv.min = isDecimal
+          ? Math.round((existingOv.min + added) * 100) / 100
+          : existingOv.min + added;
+      } else {
+        existingOv.min = applyWellFuzzyMin(nextProp, candidateFuzzyPct, isDecimal);
+      }
+      coveredByActiveParent = true;
+    }
+  }
+
+  if (!coveredByActiveParent && normalizedCandidateStatId) {
+    const existingCandidate = resultMap.get(normalizedCandidateStatId);
+    if (existingCandidate) {
+      existingCandidate.enabled = true;
+      if (candidateScalar !== undefined) {
+        if (typeof existingCandidate.min === 'number' && Number.isFinite(existingCandidate.min)) {
+          existingCandidate.min =
+            existingCandidate.min + applyWellFuzzyMin(candidateScalar, candidateFuzzyPct);
+        } else {
+          existingCandidate.min = applyWellFuzzyMin(candidateScalar, candidateFuzzyPct);
+        }
+      }
+    } else {
+      const candOv: FilterOverride = {
+        id: normalizedCandidateStatId,
+        enabled: true,
+      };
+      if (candidateScalar !== undefined) {
+        candOv.min = applyWellFuzzyMin(candidateScalar, candidateFuzzyPct);
+      }
+      resultMap.set(normalizedCandidateStatId, candOv);
+    }
+  }
+
+  // Prevent any auto-selected filter on `simulatedRanking` from sneaking in if absent from `baseOverrides`
+  for (const sf of option.simulatedRanking.selectedFilters) {
+    const normalizedSfId = normalizeWellStatId(sf.id);
+    if (!resultMap.has(normalizedSfId)) {
+      resultMap.set(normalizedSfId, { id: normalizedSfId, enabled: false });
+    }
+  }
+
+  return Array.from(resultMap.values());
 }

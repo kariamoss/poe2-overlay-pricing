@@ -69,6 +69,9 @@ export function SettingsDrawer({
   const [defaultFuzzyPct, setDefaultFuzzyPct] = useState<FuzzyPresetPct>(settings.defaultFuzzyPct);
   const [uiScale, setUiScale] = useState<UiScalePreset>(settings.uiScale);
   const [fontStyle, setFontStyle] = useState<FontStylePreset>(settings.fontStyle);
+  const [autoEstimateWellChoice1, setAutoEstimateWellChoice1] = useState<boolean>(
+    settings.autoEstimateWellChoice1,
+  );
   const [poeSessId, setPoeSessId] = useState<string>(settings.poeSessId ?? '');
   const [customWeights, setCustomWeights] = useState<MetaWeights | undefined>(
     settings.customMetaWeights,
@@ -150,6 +153,7 @@ export function SettingsDrawer({
         defaultFuzzyPct,
         uiScale,
         fontStyle,
+        autoEstimateWellChoice1,
         hasCompletedOnboarding: settings.hasCompletedOnboarding,
       };
       if (league.trim()) {
@@ -319,6 +323,22 @@ export function SettingsDrawer({
                   </button>
                 ))}
               </div>
+            </div>
+          </div>
+
+          <div className="setting-field">
+            <label className="setting-toggle-row" htmlFor="set-auto-well-choice1">
+              <input
+                id="set-auto-well-choice1"
+                type="checkbox"
+                checked={autoEstimateWellChoice1}
+                onChange={(e) => setAutoEstimateWellChoice1(e.target.checked)}
+              />
+              <span>Auto-estimer les choix Well of Souls à bon poids (méta ≥ 2.0)</span>
+            </label>
+            <div className="setting-hint">
+              Estime automatiquement en 1 passe chaque choix ayant un poids méta ≥ 2.0 tant que
+              la jauge rate-limit reste &lt; 60%. Les autres lignes gardent le bouton « Estimer ».
             </div>
           </div>
 

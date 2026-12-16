@@ -227,11 +227,13 @@ export {
 
 export {
   WELL_RECOMMENDED_MIN_SCORE,
+  buildWellSimulatedOverrides,
   calculateModTier,
   cleanOcrModLine,
   computeAggregatedStats,
   evaluateWellOfSoulsOptions,
   inferDesecratedSlotAffixType,
+  type BuildWellSimulatedOverridesOptions,
   type PoE2Item,
   type WellOfSoulsAggregatedStats,
   type WellOfSoulsEvaluation,

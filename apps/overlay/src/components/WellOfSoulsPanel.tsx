@@ -124,40 +124,85 @@ export function WellOfSoulsPanel({
                         <span className="loading-spinner well-spinner" />
                         <span>Estimation…</span>
                       </span>
-                    ) : priceInfo?.status === 'done' ? (
-                      <button
-                        type="button"
-                        className="well-price-pill mono"
-                        title={
-                          priceInfo.tradeUrl
-                            ? 'Ouvrir cette simulation sur Trade2'
-                            : 'Estimation simulée Trade2'
-                        }
-                        onClick={() => {
-                          if (priceInfo.tradeUrl && onOpenTrade) {
-                            onOpenTrade(priceInfo.tradeUrl);
-                          }
-                        }}
-                      >
-                        <span className="well-price-val">{priceInfo.displayPrice}</span>
-                        {priceInfo.deltaFormatted && (
-                          <span className={`well-price-delta ${deltaClass}`}>
-                            {priceInfo.deltaFormatted}
-                          </span>
-                        )}
-                      </button>
+                    ) : priceInfo?.status === 'done' && !priceInfo.stale ? (
+                      (() => {
+                        const totalHits =
+                          priceInfo.totalHits ?? priceInfo.estimate?.stats.totalHits;
+                        const confidenceScore =
+                          priceInfo.confidenceScore ?? priceInfo.estimate?.confidence.score;
+                        const isLowReliability =
+                          (totalHits !== undefined && totalHits < 5) ||
+                          (confidenceScore !== undefined && confidenceScore < 45);
+                        const hitsLabel =
+                          totalHits !== undefined
+                            ? `${totalHits} offre${totalHits > 1 ? 's' : ''}`
+                            : undefined;
+                        const reliabilityTitle = isLowReliability
+                          ? `Fiabilité faible (${hitsLabel ?? 'peu de comparables'}${confidenceScore !== undefined ? ` · conf. ${confidenceScore}%` : ''}) — prix potentiellement gonflé`
+                          : `Estimation Trade2 (${hitsLabel ?? 'comparables'}${confidenceScore !== undefined ? ` · conf. ${confidenceScore}%` : ''})`;
+
+                        return (
+                          <div className="well-price-group">
+                            <div
+                              className={`well-price-pill mono ${
+                                isLowReliability ? 'well-price-pill-warn' : ''
+                              }`}
+                              title={reliabilityTitle}
+                            >
+                              <span className="well-price-val">{priceInfo.displayPrice}</span>
+                              {priceInfo.deltaFormatted && (
+                                <span className={`well-price-delta ${deltaClass}`}>
+                                  {priceInfo.deltaFormatted}
+                                </span>
+                              )}
+                              {isLowReliability ? (
+                                <span className="well-price-hits well-price-hits-warn">
+                                  ⚠ {hitsLabel ?? 'faible'}
+                                </span>
+                              ) : (
+                                hitsLabel && (
+                                  <span className="well-price-hits">· {hitsLabel}</span>
+                                )
+                              )}
+                            </div>
+                            {priceInfo.tradeUrl && (
+                              <button
+                                type="button"
+                                className="well-trade-link-btn"
+                                title="Ouvrir cette recherche Trade2 dans le navigateur"
+                                aria-label="Ouvrir sur Trade2"
+                                onClick={() => {
+                                  if (onOpenTrade && priceInfo.tradeUrl) {
+                                    onOpenTrade(priceInfo.tradeUrl);
+                                  }
+                                }}
+                              >
+                                ↗
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })()
                     ) : (
                       <button
                         type="button"
-                        className="well-estimate-btn"
+                        className={`well-estimate-btn ${
+                          priceInfo?.stale ? 'well-estimate-btn-stale' : ''
+                        }`}
                         title={
-                          priceInfo?.status === 'error' && priceInfo.error
-                            ? `${priceInfo.error} — Cliquer pour réessayer`
-                            : 'Lancer une estimation Trade2 pour ce choix'
+                          priceInfo?.stale
+                            ? `Filtres modifiés — cliquer pour ré-estimer${priceInfo.displayPrice ? ` (précédent : ${priceInfo.displayPrice})` : ''}`
+                            : priceInfo?.status === 'error' && priceInfo.error
+                              ? `${priceInfo.error} — Cliquer pour réessayer`
+                              : 'Lancer une estimation Trade2 pour ce choix'
                         }
                         onClick={() => onEstimateOption(opt)}
                       >
-                        {priceInfo?.status === 'error' ? '↻ Réessayer' : '💰 Estimer'}
+                        {priceInfo?.stale
+                          ? '↻ Ré-estimer'
+                          : priceInfo?.status === 'error'
+                            ? '↻ Réessayer'
+                            : '💰 Estimer'}
                       </button>
                     )}
                   </div>

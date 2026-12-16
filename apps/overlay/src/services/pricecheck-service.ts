@@ -7,6 +7,7 @@ import {
   TradeClientError,
   TradeDataLoader,
   buildTradeQuery,
+  buildWellSimulatedOverrides,
   estimateDirectCurrencyPrice,
   estimatePrice,
   evaluateWellOfSoulsOptions,
@@ -103,8 +104,19 @@ export interface WellOptionPriceEstimate {
   displayPrice?: string;
   deltaExalted?: number;
   deltaFormatted?: string;
+  totalHits?: number;
+  confidenceScore?: number;
+  stale?: boolean;
   tradeUrl?: string;
   error?: string;
+}
+
+export interface EstimateWellOptionRequest {
+  option: WellOfSoulsOption;
+  baseItem: ParsedItem;
+  baseRanking: ItemRankingResult;
+  params: InteractiveSearchParams;
+  baseEstimatedExalted?: number;
 }
 
 export interface PricecheckOutcome {
@@ -551,9 +563,7 @@ export class OverlayPricecheckService {
   }
 
   async estimateWellOptionPrice(
-    option: WellOfSoulsOption,
-    params: InteractiveSearchParams = {},
-    baseEstimatedExalted?: number,
+    request: EstimateWellOptionRequest,
   ): Promise<{ result: WellOptionPriceEstimate; rateLimit: RateLimitSnapshot }> {
     if (!this.tradeData || !this.statMatcher || !this.rates) {
       await this.initialize(false);
@@ -565,10 +575,21 @@ export class OverlayPricecheckService {
       throw new Error('Les caches Trade2 ne sont pas encore initialisés.');
     }
 
+    const { option, baseItem, baseRanking, params, baseEstimatedExalted } = request;
     const status: TradeSearchStatus = params.status ?? this.settings.defaultStatus;
     const priceOption: TradePriceOption = params.priceOption ?? this.settings.defaultPriceOption;
     const indexed: TradeIndexedOption = params.indexed ?? this.settings.defaultIndexed;
     const fuzzyPct = params.fuzzyPct ?? this.settings.defaultFuzzyPct;
+
+    const simulatedOverrides = params.overrides
+      ? buildWellSimulatedOverrides({
+          baseItem,
+          baseRanking,
+          option,
+          baseOverrides: params.overrides,
+          baseFuzzyPct: fuzzyPct,
+        })
+      : undefined;
 
     const queryOptions: BuildTradeQueryOptions = {
       status,
@@ -577,15 +598,20 @@ export class OverlayPricecheckService {
       fuzzyPct,
       tradeStats: tradeData.stats,
       tradeItems: tradeData.items,
+      ...(simulatedOverrides !== undefined ? { overrides: simulatedOverrides } : {}),
+      ...(params.rarityOption !== undefined ? { rarityOption: params.rarityOption } : {}),
+      ...(params.maxRequiredLevel !== undefined ? { maxRequiredLevel: params.maxRequiredLevel } : {}),
     };
 
     try {
+      // Strictly 1 Trade2 pass (no Pass 2 relaxation fallback) to preserve quota
       const ladder = await runSearchLadder({
         item: option.simulatedItem,
         ranking: option.simulatedRanking,
         league: this.activeLeague,
         client: this.tradeClient,
         queryOptions,
+        allowPass2: false,
       });
 
       const estimate = estimatePrice(ladder.listings, rates, {
@@ -628,6 +654,9 @@ export class OverlayPricecheckService {
         status: 'done',
         estimate,
         displayPrice,
+        totalHits: ladder.totalHits,
+        confidenceScore: estimate.confidence.score,
+        stale: false,
         ...(estimate.estimatedExalted !== undefined
           ? { estimatedExalted: estimate.estimatedExalted }
           : {}),

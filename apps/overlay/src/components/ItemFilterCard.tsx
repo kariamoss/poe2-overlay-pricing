@@ -80,13 +80,8 @@ export function ItemFilterCard({
   const includedMap = getIncludedParentLabelsMap(rows);
   const isUnrevealedDesecratedRow = (r: FilterRow): boolean =>
     r.unrevealed === true ||
-    /^(?:unrevealed\s+(?:desecrated\s+)?|desecrated\s+)(?:prefix|suffix|modifier)\b/i.test(
-      r.label.trim(),
-    );
-  const isDesecratedRow = (r: FilterRow): boolean =>
-    r.section === 'desecrated' || isUnrevealedDesecratedRow(r);
-  const firstDesecratedRowKey =
-    (modRows.find(isUnrevealedDesecratedRow) ?? modRows.find(isDesecratedRow))?.rowKey;
+    /^(?:unrevealed\s+)?desecrated\s+(?:prefix|suffix|modifier)$/i.test(r.label.trim());
+  const firstUnrevealedDesecratedRowKey = modRows.find(isUnrevealedDesecratedRow)?.rowKey;
 
   const hasInteractiveControls = !item.isUnique && rows.some((r) => r.selectable);
   const hasModOrAffixSection =
@@ -210,7 +205,7 @@ export function ItemFilterCard({
           )}
 
           {modRows.map((row) => {
-            const isAnchorDesecrated = row.rowKey === firstDesecratedRowKey;
+            const isAnchorDesecrated = row.rowKey === firstUnrevealedDesecratedRowKey;
             return (
               <div key={row.rowKey}>
                 <ModFilterRow
@@ -233,7 +228,7 @@ export function ItemFilterCard({
             );
           })}
 
-          {!firstDesecratedRowKey && wellOfSouls && onEstimateWellOption && (
+          {!firstUnrevealedDesecratedRowKey && wellOfSouls && onEstimateWellOption && (
             <WellOfSoulsPanel
               state={wellOfSouls}
               onEstimateOption={onEstimateWellOption}

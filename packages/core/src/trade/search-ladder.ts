@@ -16,6 +16,8 @@ export interface SearchLadderOptions {
   league: string;
   client: TradeClient;
   queryOptions?: BuildTradeQueryOptions;
+  /** Allow Pass 2 relaxation fallback when hits are low or complexity fails (default: true) */
+  allowPass2?: boolean;
   /** Minimum Pass 1 hits before triggering Pass 2 relaxation (default: 2 => only when totalHits <= 1) */
   minHitsForPass1?: number;
   /** Maximum search bucket utilization allowed to trigger Pass 2 (default: 0.50) */
@@ -67,6 +69,7 @@ export async function runSearchLadder(
   const { item, ranking, league, client } = options;
   const queryOptions = options.queryOptions ?? {};
   const status: TradeSearchStatus = queryOptions.status ?? 'securable';
+  const allowPass2 = options.allowPass2 ?? true;
   const minHits = options.minHitsForPass1 ?? 2;
   const maxUtilization = options.maxUtilizationForPass2 ?? 0.5;
   const pass1Fuzzy = queryOptions.fuzzyPct ?? 0.10;
@@ -103,7 +106,7 @@ export async function runSearchLadder(
       err.status === 400 &&
       /too complex/i.test(err.message);
 
-    if (!isComplexityError || client.getSearchBucketUtilization() >= maxUtilization) {
+    if (!allowPass2 || !isComplexityError || client.getSearchBucketUtilization() >= maxUtilization) {
       throw err;
     }
 
@@ -169,6 +172,7 @@ export async function runSearchLadder(
   );
 
   const shouldTryPass2 =
+    allowPass2 &&
     isRareOrMagic &&
     pass1.totalHits < minHits &&
     relaxableFilters.length > 0 &&

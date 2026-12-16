@@ -1983,6 +1983,27 @@ select {
   min-width: 0;
 }
 
+.setting-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: #dfd5c2;
+  cursor: pointer;
+}
+
+.setting-toggle-row input[type='checkbox'] {
+  accent-color: var(--gold-bright);
+  cursor: pointer;
+}
+
+.setting-hint {
+  font-size: 0.74rem;
+  line-height: 1.32;
+  color: var(--text-muted);
+}
+
 .segmented-control {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -2735,28 +2756,67 @@ select {
   height: 0.78rem;
 }
 
+.well-price-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.24rem;
+}
+
 .well-price-pill {
   display: inline-flex;
   align-items: center;
-  gap: 0.28rem;
-  padding: 0.1rem 0.42rem;
+  gap: 0.26rem;
+  padding: 0.1rem 0.4rem;
   border-radius: 2px;
   border: 1px solid rgba(200, 168, 88, 0.38);
   background: rgba(200, 168, 88, 0.1);
   color: var(--gold-bright);
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   font-weight: 700;
+}
+
+.well-price-pill-warn {
+  border-color: rgba(219, 152, 62, 0.48);
+  background: rgba(219, 152, 62, 0.12);
+  color: #e6ae65;
+}
+
+.well-price-hits {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: #b7ad98;
+}
+
+.well-price-hits-warn {
+  color: #f0b364;
+  font-weight: 600;
+}
+
+.well-trade-link-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.36rem;
+  height: 1.36rem;
+  padding: 0;
+  border-radius: 2px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.04);
+  color: #c8bea9;
+  font-size: 0.78rem;
+  line-height: 1;
   cursor: pointer;
 }
 
-.well-price-pill:hover {
+.well-trade-link-btn:hover {
   background: rgba(200, 168, 88, 0.2);
-  border-color: var(--gold-bright);
+  border-color: var(--gold-border);
+  color: #fff;
 }
 
 .well-price-delta {
   font-weight: 600;
-  font-size: 0.76rem;
+  font-size: 0.74rem;
 }
 
 .well-price-delta-up {
@@ -2777,6 +2837,12 @@ select {
   font-size: 0.76rem;
   font-weight: 600;
   cursor: pointer;
+}
+
+.well-estimate-btn-stale {
+  border-color: rgba(200, 168, 88, 0.36);
+  background: rgba(200, 168, 88, 0.1);
+  color: #e7c979;
 }
 
 .well-estimate-btn:hover {

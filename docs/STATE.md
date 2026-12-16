@@ -373,3 +373,17 @@ npm run dev:overlay
 - `npm test` (`vitest run`) : `128/128` tests passés (`18/18` fichiers, dont `packages/core/test/well-of-souls.test.ts`).
 - `npm run build:overlay` (`vite build`) : OK.
 - `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` : `21/21` tests Rust passés, 0 erreur, 0 warning.
+
+### Affinage Well of Souls — Filtres actifs, quota & fiabilité des comparables (Terminé)
+- **Requêtes simulées basées sur les filtres actifs (`packages/core/src/scoring/well-of-souls.ts`, `search-ladder.ts`, `apps/overlay/src/services/pricecheck-service.ts`, `App.tsx`)** :
+  - `buildWellSimulatedOverrides` part des filtres actifs de l'overlay (`baseOverrides` issus de `ItemFilterCard` : mods cochés/décochés tels que Leech / `req.lvl`, bornes min/max, devise, fraîcheur, tolérance), met à jour le pseudo-mod parent actif (`pseudo_total_life`, `pseudo_total_elemental_resistance`, etc.) ou la propriété d'équipement active (`PDPS`, `EDPS`, `DPS`, défenses) lorsque le mod candidat l'alimente, ou ajoute sinon le mod dévoilé seul.
+  - Applique par défaut `-10 %` sur la borne min ajoutée du mod candidat lorsque la tolérance active est `Exact (0 %)`, tout en respectant `-5 %` / `-10 %` / `-15 %` si sélectionné manuellement ; marque les estimations Well déjà calculées comme obsolètes (`stale: true` → bouton `↻ Ré-estimer`) lors d'une relance `Rechercher` sans déclencher d'appel supplémentaire.
+- **Économie quota Trade2 & auto-estimation ciblée (`user-settings.ts`, `SettingsDrawer.tsx`, `search-ladder.ts`, `App.tsx`)** :
+  - Auto-estimation automatique activée uniquement sur les choix résolus ayant un bon poids méta (`metaScore >= 2.0`), tant que le rate-limit reste `< 60 %` et sans cooldown actif (réglage `autoEstimateWellChoice1`, activé par défaut et désactivable dans `⚙ Réglages`) ; les autres lignes gardent le bouton à la demande `"💰 Estimer"`.
+  - Option `allowPass2: false` dans `runSearchLadder` limitant strictement chaque simulation Well of Souls à `1` seule passe Trade2.
+- **Transparence sur la fiabilité (`WellOfSoulsPanel.tsx`, `styles.css`)** :
+  - Affichage du nombre d'offres trouvées (`· X offres`), passage en teinte ambre avec avertissement `⚠ X offres` si `totalHits < 5` ou `confidenceScore < 45`, et bouton discret `↗` ouvrant la recherche Trade2 simulée exacte.
+- **Parité stricte Well of Souls ↔ objet révélé & masquage bouton post-révélation (`well-of-souls.ts`, `ItemFilterCard.tsx`, `well-of-souls.test.ts`)** :
+  - `evaluateWellOfSoulsOptions` et `buildWellSimulatedOverrides` normalisent tout identifiant candidat `desecrated.stat_*` vers la stat Trade2 standard `explicit.stat_*` et créent/incrémentent les pseudo-mods agrégés visibles (`pseudo.pseudo_total_life`, `pseudo_total_elemental_resistance`, etc.) ainsi que les propriétés (`pDPS`/`eDPS`/`DPS`, défenses) exactement comme sur l'objet réel après révélation, sans aucun `misc_filters.desecrated`.
+  - `ItemFilterCard` n'affiche le bouton `"🔮 Scanner Well of Souls"` que sur les lignes encore non dévoilées (`/^(?:unrevealed\s+)?desecrated\s+(?:prefix|suffix|modifier)$/i`), en le masquant dès qu'un mod Desecrated est révélé (`Des P5 ...`).
+- **Vérifications** : `npm run build:core` OK, `npm run typecheck` (`tsc -b && tsc -p packages/core/tsconfig.pure.json && tsc -p apps/overlay/tsconfig.json`) OK, `npm test` `131/131` (`18/18` fichiers, `well-of-souls.test.ts` `9/9` incluant le test de parité stricte Foe Coil), `npm run build:overlay` OK.

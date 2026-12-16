@@ -117,7 +117,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [converterOpen, setConverterOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.1.0');
+  const [appVersion, setAppVersion] = useState('1.1.1');
   const [releaseInfo, setReleaseInfo] = useState<ReleaseCheckResult | null>(null);
 
   const [isPricing, setIsPricing] = useState(false);
@@ -324,50 +324,58 @@ export function App() {
       wellId: number,
       targetOutcome: PricecheckOutcome,
       evaluation: WellOfSoulsEvaluation,
+      activeRows: FilterRow[],
+      overrideParams?: {
+        status: TradeSearchStatus;
+        priceOption: TradePriceOption;
+        indexed: TradeIndexedOption;
+        fuzzyPct: number;
+      },
     ) => {
-      const opt1 = evaluation.options[0];
-      if (!opt1 || !opt1.resolved) {
+      if (!settingsRef.current.autoEstimateWellChoice1) {
         return;
       }
 
-      const initialSnap = pricecheckService.getRateLimitSnapshot();
-      if (initialSnap.cooldownMs > 0) {
+      const goodOptions = evaluation.options.filter(
+        (opt) => opt.resolved && opt.metaScore >= 2.0,
+      );
+      if (goodOptions.length === 0) {
         return;
       }
 
       const rawText = targetOutcome.item.rawText;
-      const baseEx = targetOutcome.estimate?.estimatedExalted;
       const isCurrent = () => requestIdRef.current === reqId && wellReqIdRef.current === wellId;
+      const activeOverrides = buildFilterOverrides(activeRows);
 
-      updateWellOptionEstimateInState(rawText, opt1.index, { status: 'loading' }, isCurrent());
-      const res1 = await pricecheckService.estimateWellOptionPrice(
-        opt1,
-        targetOutcome.searchParams,
-        baseEx,
-      );
-      updateWellOptionEstimateInState(rawText, opt1.index, res1.result, isCurrent());
-      if (isCurrent()) {
-        setRateLimit(res1.rateLimit);
-      }
+      let currentSnap = pricecheckService.getRateLimitSnapshot();
+      for (const opt of goodOptions) {
+        if (!isCurrent()) {
+          return;
+        }
+        if (currentSnap.cooldownMs > 0 || currentSnap.maxUtilization >= 0.6) {
+          return;
+        }
 
-      // Quota guard for #2: only auto-price if metaScore >= 2.8 AND rate-limit utilization < 50%
-      const opt2 = evaluation.options[1];
-      if (
-        opt2 &&
-        opt2.resolved &&
-        opt2.metaScore >= 2.8 &&
-        res1.rateLimit.maxUtilization < 0.5 &&
-        res1.rateLimit.cooldownMs === 0
-      ) {
-        updateWellOptionEstimateInState(rawText, opt2.index, { status: 'loading' }, isCurrent());
-        const res2 = await pricecheckService.estimateWellOptionPrice(
-          opt2,
-          targetOutcome.searchParams,
-          baseEx,
-        );
-        updateWellOptionEstimateInState(rawText, opt2.index, res2.result, isCurrent());
+        updateWellOptionEstimateInState(rawText, opt.index, { status: 'loading' }, isCurrent());
+        const res = await pricecheckService.estimateWellOptionPrice({
+          option: opt,
+          baseItem: targetOutcome.item,
+          baseRanking: targetOutcome.ranking,
+          params: {
+            ...(overrideParams ?? targetOutcome.searchParams),
+            ...(targetOutcome.searchParams.rarityOption !== undefined
+              ? { rarityOption: targetOutcome.searchParams.rarityOption }
+              : {}),
+            overrides: activeOverrides,
+          },
+          ...(targetOutcome.estimate?.estimatedExalted !== undefined
+            ? { baseEstimatedExalted: targetOutcome.estimate.estimatedExalted }
+            : {}),
+        });
+        updateWellOptionEstimateInState(rawText, opt.index, res.result, isCurrent());
+        currentSnap = res.rateLimit;
         if (isCurrent()) {
-          setRateLimit(res2.rateLimit);
+          setRateLimit(res.rateLimit);
         }
       }
     },
@@ -495,7 +503,7 @@ export function App() {
         syncOutcomeToControls(result, 'auto', initialTolerance, initialRows);
 
         if (wellState?.evaluation) {
-          void runAutoWellPricing(reqId, wellId, result, wellState.evaluation);
+          void runAutoWellPricing(reqId, wellId, result, wellState.evaluation, initialRows);
         }
       } catch (err) {
         if (requestIdRef.current !== reqId) {
@@ -565,22 +573,42 @@ export function App() {
           result.ladder.appliedFilters,
           result.searchParams.fuzzyPct,
         );
+        const markWellStale = (prevWell: WellOfSoulsUiState | null | undefined) => {
+          if (!prevWell || Object.keys(prevWell.priceEstimates).length === 0) {
+            return prevWell;
+          }
+          const nextEstimates: WellOfSoulsUiState['priceEstimates'] = {};
+          for (const [k, est] of Object.entries(prevWell.priceEstimates)) {
+            const idx = Number(k);
+            nextEstimates[idx] =
+              est && est.status === 'done' ? { ...est, stale: true } : est;
+          }
+          return {
+            ...prevWell,
+            priceEstimates: nextEstimates,
+          };
+        };
+        setWellOfSouls((prev) => markWellStale(prev) ?? prev);
         setHistory((prev) => {
           const foundIdx = prev.findIndex((e) => e.rawText === targetRawText);
           const idxToUpdate = foundIdx >= 0 ? foundIdx : targetIndex;
-          return updateItemHistoryEntry(prev, idxToUpdate, (existing) => ({
-            ...existing,
-            outcome: result,
-            filterRows: nextRows,
-            activeSelection: effectiveSelection,
-            activeTolerance: effectiveTolerance,
-            priceOption: result.searchParams.priceOption,
-            status: result.searchParams.status,
-            indexed: result.searchParams.indexed,
-            activeFuzzyPct: result.searchParams.fuzzyPct,
-            isDirty: false,
-            errorBanner: null,
-          }));
+          return updateItemHistoryEntry(prev, idxToUpdate, (existing) => {
+            const updatedWell = markWellStale(existing.wellOfSouls);
+            return {
+              ...existing,
+              outcome: result,
+              filterRows: nextRows,
+              activeSelection: effectiveSelection,
+              activeTolerance: effectiveTolerance,
+              priceOption: result.searchParams.priceOption,
+              status: result.searchParams.status,
+              indexed: result.searchParams.indexed,
+              activeFuzzyPct: result.searchParams.fuzzyPct,
+              isDirty: false,
+              errorBanner: null,
+              ...(updatedWell !== undefined ? { wellOfSouls: updatedWell } : {}),
+            };
+          });
         });
         syncOutcomeToControls(result, effectiveSelection, effectiveTolerance, nextRows);
       } catch (err) {
@@ -703,7 +731,12 @@ export function App() {
       });
 
       if (evaluation) {
-        void runAutoWellPricing(reqId, wellId, outcome, evaluation);
+        void runAutoWellPricing(reqId, wellId, outcome, evaluation, filterRows, {
+          status,
+          priceOption,
+          indexed,
+          fuzzyPct: activeFuzzyPct,
+        });
       }
     } catch (err) {
       if (requestIdRef.current !== reqId || wellReqIdRef.current !== wellId) {
@@ -717,7 +750,16 @@ export function App() {
         notice: err instanceof Error ? err.message : String(err),
       });
     }
-  }, [outcome, lockWellAnchor, runAutoWellPricing]);
+  }, [
+    activeFuzzyPct,
+    filterRows,
+    indexed,
+    lockWellAnchor,
+    outcome,
+    priceOption,
+    runAutoWellPricing,
+    status,
+  ]);
 
   const handleEstimateWellOption = useCallback(
     async (opt: WellOfSoulsOption) => {
@@ -728,16 +770,24 @@ export function App() {
       const isCurrent = () => requestIdRef.current === reqId && wellReqIdRef.current === wellId;
 
       updateWellOptionEstimateInState(targetRawText, opt.index, { status: 'loading' }, isCurrent());
-      const res = await pricecheckService.estimateWellOptionPrice(
-        opt,
-        {
+      const res = await pricecheckService.estimateWellOptionPrice({
+        option: opt,
+        baseItem: outcome.item,
+        baseRanking: outcome.ranking,
+        params: {
           status,
           priceOption,
           indexed,
           fuzzyPct: activeFuzzyPct,
+          overrides: buildFilterOverrides(filterRows),
+          ...(outcome.searchParams.rarityOption !== undefined
+            ? { rarityOption: outcome.searchParams.rarityOption }
+            : {}),
         },
-        outcome.estimate?.estimatedExalted,
-      );
+        ...(outcome.estimate?.estimatedExalted !== undefined
+          ? { baseEstimatedExalted: outcome.estimate.estimatedExalted }
+          : {}),
+      });
       updateWellOptionEstimateInState(targetRawText, opt.index, res.result, isCurrent());
       if (isCurrent()) {
         setRateLimit(res.rateLimit);
@@ -745,6 +795,7 @@ export function App() {
     },
     [
       activeFuzzyPct,
+      filterRows,
       indexed,
       outcome,
       priceOption,

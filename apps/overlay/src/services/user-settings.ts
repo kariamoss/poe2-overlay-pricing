@@ -38,6 +38,8 @@ export interface UserSettings {
   customMetaWeightsLabel?: string;
   /** Optional remote URL for meta-weights.json (e.g. GitHub Raw or Gist, empty by default) */
   remoteMetaWeightsUrl?: string;
+  /** Whether to auto-estimate Well of Souls choices with a good meta weight (>= 2.0) */
+  autoEstimateWellChoice1: boolean;
   /** Whether the user has completed or bypassed the initial onboarding check */
   hasCompletedOnboarding: boolean;
 }
@@ -50,6 +52,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   uiScale: 1,
   fontStyle: 'poe2',
   remoteMetaWeightsUrl: DEFAULT_REMOTE_META_WEIGHTS_URL,
+  autoEstimateWellChoice1: true,
   hasCompletedOnboarding: false,
 };
 
@@ -184,6 +187,11 @@ export function sanitizeUserSettings(raw: unknown): UserSettings {
       ? (obj['fontStyle'] as FontStylePreset)
       : DEFAULT_USER_SETTINGS.fontStyle;
 
+  const autoEstimateWellChoice1 =
+    typeof obj['autoEstimateWellChoice1'] === 'boolean'
+      ? obj['autoEstimateWellChoice1']
+      : DEFAULT_USER_SETTINGS.autoEstimateWellChoice1;
+
   const hasCompletedOnboarding =
     typeof obj['hasCompletedOnboarding'] === 'boolean'
       ? obj['hasCompletedOnboarding']
@@ -196,6 +204,7 @@ export function sanitizeUserSettings(raw: unknown): UserSettings {
     defaultFuzzyPct,
     uiScale,
     fontStyle,
+    autoEstimateWellChoice1,
     hasCompletedOnboarding,
   };
 
