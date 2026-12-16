@@ -36,6 +36,7 @@
 * **Comprendre ce qui est recherché** : les affixes déjà intégrés dans une statistique globale (`pDPS`, résistances totales, vie totale…) sont mis en évidence par un repère (`→ pDPS`, `→ Rés.`, `→ Vie`).
 * **Ajustement instantané** : démarre sur les valeurs exactes de votre objet (`Exact`), avec élargissement en un clic (`-5%`, `-10%`, `-15%`) et retour à la sélection automatique (`↺ Auto`).
 * **Outils de craft** : filtrez facilement par **Base exacte**, **iLvl**, **Rareté** (`Non-Unique`, `Unique`, `Normal`…) ou **Affixes vides** (*Empty Prefix / Suffix*) pour évaluer une bonne base de craft.
+* **Analyseur Recombinateur (`⚗`)** : compare deux objets compatibles de votre historique récent (sans OCR ni requête réseau automatique), propose le Top 3 des combinaisons (`1+1`, `2+1`, `2+2 Risqué`) avec scoring de synergie (`⚡`/`⚠`), permet de tester vos propres affixes et estime à la demande la valeur Trade2 et l'EV net (`% succès`).
 
 ### Couverture complète, du leveling à l'Endgame
 * **Équipement & Bijoux** : armes (pDPS, eDPS, DPS, APS, Crit normalisés à 20 % de qualité), armures, carquois, anneaux, amulettes, ceintures et joyaux.
@@ -73,12 +74,13 @@
 | **Convertisseur rapide (Div / Ex / Chaos)** | Clic sur le taux `1 div = X ex` en pied de page |
 | **Ouvrir les réglages** | Icône **Engrenage (`⚙`)** en haut à droite |
 
-L'application reste discrètement accessible dans la zone de notification Windows (icône près de l'horloge) pour être quittée ou configurée à tout moment.
+L'application reste discrètement accessible dans la zone de notification Windows (icône près de l'horloge) pour être quittée, configurée ou testée à tout moment, et passe automatiquement en **mode veille** lorsque Path of Exile 2 est fermé (raccourci `Alt + E` libéré).
 
 ---
 
 ## Réglages utiles (`⚙`)
 
+* **Démarrage avec Windows & veille auto** : option activable dès le premier lancement ou dans `⚙ Réglages` (sans droits administrateur). Lorsque PoE2 est fermé, l'overlay reste en veille dans la barre des tâches sans bloquer `Alt + E` ni envoyer de requêtes réseau, puis se réactive automatiquement au lancement du jeu.
 * **Échelle de l'interface** : ajustez la taille du texte (`90%`, `100%`, `115%`, `130%`) selon la résolution de votre écran.
 * **Style visuel** : choisissez entre le style natif **PoE2 (Fontin)** ou un style **Moderne (Sans-serif)**.
 * **Tolérance par défaut** : choisissez la marge appliquée automatiquement à l'ouverture (`Exact 0%`, `-5%`, `-10%` ou `-15%`).

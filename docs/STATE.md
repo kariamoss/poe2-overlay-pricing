@@ -387,3 +387,93 @@ npm run dev:overlay
   - `evaluateWellOfSoulsOptions` et `buildWellSimulatedOverrides` normalisent tout identifiant candidat `desecrated.stat_*` vers la stat Trade2 standard `explicit.stat_*` et créent/incrémentent les pseudo-mods agrégés visibles (`pseudo.pseudo_total_life`, `pseudo_total_elemental_resistance`, etc.) ainsi que les propriétés (`pDPS`/`eDPS`/`DPS`, défenses) exactement comme sur l'objet réel après révélation, sans aucun `misc_filters.desecrated`.
   - `ItemFilterCard` n'affiche le bouton `"🔮 Scanner Well of Souls"` que sur les lignes encore non dévoilées (`/^(?:unrevealed\s+)?desecrated\s+(?:prefix|suffix|modifier)$/i`), en le masquant dès qu'un mod Desecrated est révélé (`Des P5 ...`).
 - **Vérifications** : `npm run build:core` OK, `npm run typecheck` (`tsc -b && tsc -p packages/core/tsconfig.pure.json && tsc -p apps/overlay/tsconfig.json`) OK, `npm test` `131/131` (`18/18` fichiers, `well-of-souls.test.ts` `9/9` incluant le test de parité stricte Foe Coil), `npm run build:overlay` OK.
+
+---
+
+## Jalon 7 — Moteur de Synergies / Contradictions & Résumé Préfixes / Suffixes (Terminé)
+
+### Modules implémentés
+- **Moteur pur de Synergies & Archétypes (`packages/core/src/scoring/synergy.ts`, `mod-ranking.ts`, `well-of-souls.ts`, `index.ts`)** :
+  - Détection de l'archétype offensif dominant (`"Attack" | "Caster" | "Minion" | null`) à partir de la somme des scores de base positifs des mods réels (`explicit`, `desecrated` révélé, `fractured`, `crafted`), sous seuil minimal (`top >= 3.0`, marge `>= 2.0`, ratio `>= 1.4`) pour laisser neutres les items purement défensifs (Vie/Résistances/Vitesse de déplacement).
+  - `computeItemSynergies(item, baseScoredMods, metaWeights?, options?)` combinant règles métier PoE2 (synergies `Caster + Gem`, `Attack + Speed/Crit/Phys/Elem`, `Minion + Gem/Aura/Spirit`, cohérence `Int + Caster/ES`, `Dex + Attack/Evasion`, `Str + Melee/Armour` ; contradictions uniquement sur le mod minoritaire/hors-build dont `Dexterity` seule sur item `Caster` sans jamais pénaliser `# to all Attributes`) et matrice calibrée optionnelle `metaWeights.slotTagSynergies[category]["TagA+TagB"]` évaluée entre deux mods distincts (`synergyDelta` borné dans `[-0.8, +0.8]`, `synergyReason`, `synergyKind: 'synergy' | 'conflict' | 'neutral'`).
+  - Intégration de `synergyDelta` dans `rankItemMods` (avec respect du plafond `lowTierCapApplied` sur les bas tiers `T6+` et exigence `other.score >= 2.0` pour les synergies positives) et dans `evaluateWellOfSoulsOptions` (prise en compte des synergies/contradictions avec les mods déjà présents sur l'item).
+- **Calibration des co-occurrences dans `meta-sync` (`meta-weights-schema.ts`, `meta-calibrator.ts`, `apps/cli/src/meta-sync.ts`)** :
+  - Ajout du champ optionnel rétrocompatible `slotTagSynergies?: Record<string, Record<string, number>>` dans `MetaWeights` et validation/clamp `[-0.8, +0.8]` (`META_SYNERGY_MIN` / `META_SYNERGY_MAX`) dans `validateMetaWeights`.
+  - Calcul par slot des paires de familles de tags (`"TagA+TagB"` triée) apparaissant sur deux mods distincts d'un même item (exclusion des auto-paires d'un même mod), filtrage par support (`>= max(8, slotMinSupport)`) et lift net, lissage conservateur et section `"### Synergies détectées"` (Top 3 positives / Top 2 négatives) dans `meta-report.md`.
+- **Résumé Préfixes / Suffixes (`packages/core/src/scoring/affix-summary.ts`)** :
+  - `computeAffixBalance(item, rankedMods)` séparant les affixes (`explicit`, `fractured`, `desecrated`, `crafted`) en Préfixes / Suffixes : compte `utilisé / max` (adapté `Rare` `3/3`, `Jewel` `2/2`, `Magic` `1/1`), score total pondéré positif à 1 décimale, nombre de mods forts (`score >= 2.5`), slots ouverts, côté dominant (`'prefix' | 'suffix' | 'balanced'`) et note de craft (`"Valeur sur les Préfixes"`, `"Valeur sur les Suffixes"`, `"Équilibré"`). Retourne `null` pour Uniques, Currency, Waystones, Tablets, Relics, Charms et items sans décorateurs Prefix/Suffix.
+- **Intégration UI (`apps/overlay/src/utils/filter-state.ts`, `ItemFilterCard.tsx`, `WellOfSoulsPanel.tsx`, `App.tsx`, `styles.css`)** :
+  - Barre compacte 1 ligne au-dessus de la liste des mods dans `ItemFilterCard` (`Préfixes X.X (u/m) | Suffixes Y.Y (u/m)` avec mise en relief dorée du côté dominant et infobulle de conseil craft).
+  - Micro-indicateurs discrets `⚡` / `⚠` sur les mods ayant `|synergyDelta| >= 0.25` (avec détail raison/delta dans l'infobulle) et badges `⚡ Synergie` / `⚠ Hors-build` sur les options candidates dans `WellOfSoulsPanel`.
+
+### Vérifications Jalon 7
+- `packages/core/test/synergy.test.ts` (`7` tests) couvrant amulette Caster (+Dex vs All Attributes), anneau Attack (+Cast Speed), item purement défensif, Well of Souls Caster, `computeAffixBalance`, co-occurrence distincte dans `meta-calibrator` et validation rétrocompatible `slotTagSynergies`.
+- `npm run build:core` : OK.
+- `npm run typecheck` (`tsc -b && tsc -p packages/core/tsconfig.pure.json && tsc -p apps/overlay/tsconfig.json`) : OK.
+- `npm test` (`vitest run`) : `138/138` tests passés (`19/19` fichiers).
+- `npm run build:overlay` (`vite build`) : OK.
+- `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` : `21/21` tests Rust passés.
+- Calibration hors ligne `npx tsx --conditions=development apps/cli/src/index.ts meta-sync --from-snapshot ".cache/meta-sync-snapshot-conquerors-of-wraeclast.json"` + `npm run meta:validate` : OK (`meta-weights.json` + `meta-report.md` régénérés avec `slotTagSynergies` et sections `### Synergies détectées`).
+
+---
+
+## Jalon 8 — Analyseur Recombinateur (`0` OCR, basé sur l'historique & moteur de synergies Jalon 7) (Terminé)
+
+### Modules implémentés
+- **Moteur pur Recombinateur (`packages/core/src/scoring/recombinator.ts`, `index.ts`)** :
+  - `isRecombinatorItemEligible(item)` & `checkRecombinatorCompatibility(itemA, itemB)` : vérifie l'éligibilité stricte (`Magic` ou `Rare`, non `Corrupted`, non `Mirrored`, non `Unique`, non `Unidentified`, équipements/bijoux uniquement `weapon.*` / `armour.*` / `accessory.*` à même `itemCategory` en excluant currency/waystone/tablet/relic/charm/jewel/flask/gem/card), extrait séparément les mods `fractured` (`"Suit sa base si conservée"`), signale les écarts d'iLvl (`>= 5`) et différences de `baseType`.
+  - `extractSelectablePoolMods` & `extractRecombinatorModPools` : extrait les affixes sélectionnables de A et B (excluant implicites, enchants, runes, mods `desecrated` non dévoilés et `fractured`), normalise `desecrated.stat_*` → `explicit.stat_*`, et calcule la clé de conflit (`statId` canonique / signature hybride / famille exclusive `gem_spell_level`, `gem_elem_level`).
+  - `evaluateRecombinatorCombo(itemA, itemB, selectedFromA, selectedFromB, statMatcher, metaWeights?)` : valide les règles PoE2 (`>= 1` mod de A, `>= 1` mod de B, max `3` Préfixes / `3` Suffixes, zéro conflit de `statId`/famille, avertissements si une base fracturée consomme un slot ou entre en conflit), construit un `simulatedItem` Rare normalisé (`explicit.*`, jamais `desecrated.stat_*`), recalcule les propriétés mécaniques (`pDPS`, `eDPS`, `DPS`, `totalLife`, `totalEleRes`, `armour`, `evasion`, `energyShield`, `spirit`) et score via `scoreMod` + `computeItemSynergies` (Jalon 7).
+  - `suggestRecombinatorCombos(..., limit = 3)` : explore `1+1`, `2+1`/`1+2`, plus `2+2` (uniquement si tous les mods `>= 2.5` avec synergie positive, marqué `"2+2 · Risqué"`), élimine les contradictions fortes d'archétype sauf repli obligé, et retourne un Top 3 diversifié (`1+1 · Proba élevée`, `2+1 · Haute valeur`, `Alternative` / `2+2 · Risqué`).
+  - `buildRecombinatorTradeQueryOptions` & `computeRecombinatorEv(estimatedEx, successChancePct, costAEx, costBEx)` : requête simulée sur les mods sélectionnés agrégés en pseudo-mods standard, marge `-10 %`, rareté `nonunique`, sans `req.lvl` ni `type.ilvl`, `type.base` exacte uniquement si `sameBaseType`, et calcul EV (`expectedValueEx`, `totalCostEx`, `netProfitEx`, `verdict: 'profitable' | 'marginal' | 'loss'`).
+- **Estimation Trade2 simulée économe (`apps/overlay/src/services/pricecheck-service.ts`)** :
+  - `0` appel Trade2 automatique à l'ouverture ; `analyzeRecombinatorPair` et `evaluateRecombinatorSelection` tournent 100 % en local.
+  - `estimateRecombinatorComboPrice` exécute strictement `1` seule passe Trade2 (`allowPass2: false`) à la demande au clic sur `💰 Estimer` et retourne estimation, nombre d'offres, confiance et lien Trade2 direct.
+- **Intégration UI (`apps/overlay/src/components/ItemFilterCard.tsx`, `RecombinatorPanel.tsx`, `App.tsx`, `styles.css`)** :
+  - Bouton discret `"⚗ Recombiner avec [Nom de l'item]"` dans `ItemFilterCard` dès que l'objet courant est éligible et qu'au moins un partenaire compatible existe dans l'historique des 5 derniers objets.
+  - Panneau `RecombinatorPanel` (style PoE2 Fontin + obsidienne/or, refermable en 1 clic / `Échap`) : en-tête A/B avec prix en cache et sélecteur de partenaire, onglet `Suggestions (Top 3)` (badges `1+1`/`2+1`/`2+2 · Risqué`, provenance `[A]`/`[B]`, score + `⚡`/`⚠`, bouton `💰 Estimer` avec alerte ambre `< 5` offres et lien `↗ Trade2`, champ `% succès (jeu)` calculant instantanément `EV ~X ex · Net +Y ex` vert/ambre/rouge), et onglet `Personnalisé` avec cases à cocher, blocage des doublons, validation `3P/3S` temps réel, score live et estimation à la demande.
+
+### Vérifications Jalon 8
+- `packages/core/test/recombinator.test.ts` (`5` tests) couvrant compatibilité, pools/fractured/3P3S/doublons, classement Top 3 Caster vs Dexterity, parité requête Trade2 (`0` `desecrated.stat_*`, pseudo-mods, `-10 %`, base conditionnelle, `1` passe) et calcul EV.
+- `npm run build:core` : OK.
+- `npm run typecheck` (`tsc -b && tsc -p packages/core/tsconfig.pure.json && tsc -p apps/overlay/tsconfig.json`) : OK.
+- `npm test` (`vitest run`) : `144/144` tests passés (`20/20` fichiers).
+- `npm run build:overlay` (`vite build`) : OK.
+- `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` : `21/21` tests Rust passés.
+
+### Correctifs terrain post-tests en jeu (Jalons 7 & 8) (Terminés)
+- **Bouton Recombiner dans la barre de titre (`HeaderBar.tsx`, `ItemFilterCard.tsx`, `Icons.tsx`, `App.tsx`, `styles.css`)** :
+  - Suppression complète de la bannière pleine largeur sous `Auto/Exact/Rechercher` dans `ItemFilterCard.tsx`.
+  - Ajout d'un bouton icône `<button>` compact (`RecombinatorIcon` SVG 14 px, teinte dorée, `title="Recombiner avec [Nom] (+N)"`) dans `HeaderBar.tsx` à côté du pager historique `< 1/5 >`, affiché uniquement si un autre objet compatible existe dans l'historique et basculant `RecombinatorPanel`.
+- **Nettoyage visuel synergies, remplacement des emojis & calibrage `synergy.ts`** (`ItemFilterCard.tsx`, `RecombinatorPanel.tsx`, `WellOfSoulsPanel.tsx`, `Icons.tsx`, `packages/core/src/scoring/synergy.ts`) :
+  - `ItemFilterCard.tsx` : suppression des badges positifs sur les lignes de mods (détail conservé dans `title`), affichage d'un discret SVG ambre `12 px` uniquement sur les vraies contradictions (`synergyKind === 'conflict' && synergyDelta <= -0.35`).
+  - `RecombinatorPanel.tsx` & `WellOfSoulsPanel.tsx` : suppression des icônes répétées par ligne de mod (conservation du badge texte sobre `Synergie +X.X` / `Hors-build -X.X` en en-tête) et remplacement des emojis système (`⚗`, `⚡`, `💰`, `⚠`, `🔮`) par des SVG monochromes (`RecombinatorIcon`, `EstimateCoinIcon`, `AlertTriangleIcon`, `WellOrbIcon`).
+  - `synergy.ts` : exclusion d'`Accuracy Rating` seul (`isAccuracyOnly`) de l'axe `Attack` et des bonus positifs, et atténuation/plafonnement des synergies positives sur armes bas niveau (`itemLevel < 30`) ou paires isolées pour éviter la saturation à `+0.8`.
+- **Anti auto-recombinaison & déduplication empreinte historique (`item-history.ts`, `App.tsx`, `RecombinatorPanel.tsx`)** :
+  - `computeItemFingerprint` / `isSameHistoryItem` dans `item-history.ts` dédupliquent l'historique sur l'empreinte normalisée (`catégorie + rareté + nom + baseType + iLvl + états + mods triés`) en plus de `rawText`, et excluent strictement l'objet courant par index d'historique, `rawText` et empreinte normalisée dans la liste des partenaires.
+- **Déduplication Top 3 & règles PoE2 de sélection de base (`recombinator.ts`, `recombinator.test.ts`)** :
+  - `suggestRecombinatorCombos` déduplique par signature canonique des mods finaux (`resultModSetSignature`: `statId + valeurs + tier` triés, indépendamment de `[A]`/`[B]`), en conservant la variante la plus équilibrée / meilleure base.
+  - Suppression complète de `"50 % de chance de conserver chaque base"` ; remplacement par l'alerte factuelle PoE2 (`"Bases différentes (...) : conservation non garantie (PoE2 tend à favoriser la base de plus bas niveau ; implicite et stats de base non garantis)"`, note sur écart de niveau requis/iLvl, et alerte de compatibilité des types de défense pour armures).
+- **Vérifications** : `npm run build:core` OK, `npm run typecheck` OK, `npm test` `148/148` (`20/20` fichiers : `recombinator.test.ts` `7/7`, `synergy.test.ts` `9/9`, `history-and-converter.test.ts` `6/6`), `npm run build:overlay` OK.
+
+---
+
+### Passe QoL 3 — Démarrage automatique Windows & Mode Veille intelligent PoE2 (Terminée)
+- **Autostart Windows sans droits admin & hook NSIS (`apps/overlay/src-tauri/Cargo.toml`, `src/win32.rs`, `src/lib.rs`, `nsis-hooks.nsh`, `tauri.conf.json`)** :
+  - Ajout de la feature `Win32_System_Registry` (`windows 0.58`) et gestion de la clé utilisateur `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (valeur `PoE2LocalPricecheck` → `"<exe_path>" --autostart`) via les commandes Tauri `get_autostart_enabled`, `set_autostart_enabled` et `get_startup_context`.
+  - Détection du flag CLI `--autostart` (`has_autostart_arg`) empêchant tout affichage de fenêtre au démarrage (même si `hasCompletedOnboarding` est `false`, jusqu'au lancement de PoE2 ou clic sur le tray).
+  - Hook de désinstallation NSIS (`installerHooks: "nsis-hooks.nsh"` → `!macro NSIS_HOOK_POSTUNINSTALL`) supprimant proprement `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\PoE2LocalPricecheck` lors de la désinstallation.
+- **Détection PoE2 & Mode Veille 5 s (`apps/overlay/src-tauri/src/win32.rs`, `src/lib.rs`)** :
+  - Fonction légère `is_poe2_running() -> bool` (`FindWindowW("POEWindowClass")` + fallback `EnumWindows` filtrant navigateurs/shell via `is_poe2_candidate_window`).
+  - Boucle de surveillance toutes les `5 s` pilotée par la machine d'état `Poe2LifecycleMachine` :
+    - **Veille (PoE2 fermé)** : désenregistre le raccourci global `Alt+E`, masque l'overlay (sauf ouverture manuelle via le tray / Onboarding), met à jour l'infobulle (`"PoE2 Pricecheck — En veille (en attente de PoE2)"`) et l'entrée d'état désactivée en tête du menu tray (`"En veille (PoE2 fermé)"`).
+    - **Actif (PoE2 détecté)** : enregistre `Alt+E` sans double enregistrement, émet `poe2-lifecycle` (`{ running: true }`), met à jour l'infobulle (`"PoE2 Pricecheck — Prêt (Alt+E)"`) et le menu tray (`"PoE2 détecté (Actif)"`). Ajout d'une entrée `"Réglages"` dans le menu tray.
+- **Intégration UI & appels réseau différés (`apps/overlay/src/adapters/tauri-win32.ts`, `utils/startup-lifecycle.ts`, `services/pricecheck-service.ts`, `components/OnboardingCard.tsx`, `SettingsDrawer.tsx`, `App.tsx`, `styles.css`)** :
+  - Case à cocher `"Démarrer avec Windows (en veille tant que PoE2 n'est pas lancé)"` dans `OnboardingCard.tsx` et toggle `"Démarrer avec Windows (veille auto hors PoE2)"` synchronisé avec `get_autostart_enabled` / `set_autostart_enabled` dans `SettingsDrawer.tsx`.
+  - En lancement `--autostart` hors PoE2, `DeferredBootCoordinator` diffère les appels réseau de démarrage (taux `poe.ninja`, synchro `meta-weights`, check GitHub Releases) jusqu'à `poe2-lifecycle` (`running: true`) ou ouverture manuelle depuis le tray, et `refreshCachesIfStale()` rafraîchit les caches expirés lors d'une réouverture ultérieure de PoE2.
+- **Tests & vérifications** :
+  - Tests Rust (`win32::tests`: formatage commande `--autostart`, filtre fenêtre candidate, machine d'état fermé → ouvert → fermé sans double enregistrement, préservation ouverture manuelle/onboarding) et Vitest (`apps/overlay/test/autostart-lifecycle.test.ts`).
+  - `npm run typecheck` (`tsc -b && tsc -p packages/core/tsconfig.pure.json && tsc -p apps/overlay/tsconfig.json`) : OK (`packages/core` inchangé).
+  - `npm test` : `151/151` tests passés (`21/21` fichiers).
+  - `npm run build:overlay` : OK.
+  - `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` : `25/25` tests Rust passés, 0 warning.
