@@ -5,6 +5,8 @@ import { DEFAULT_META_WEIGHTS } from './default-meta-weights.js';
 import {
   META_OVERRIDE_CALIBRATED_MAX,
   META_OVERRIDE_CALIBRATED_MIN,
+  META_SYNERGY_MAX,
+  META_SYNERGY_MIN,
   META_WEIGHT_MAX,
   META_WEIGHT_MIN,
   clampMetaWeight,
@@ -47,6 +49,8 @@ export interface MetaCalibrationOptions {
   tradeStats?: TradeStatCategory[];
   /** Explicit minimum total occurrences (`highCount + lowCount`); when omitted, scales dynamically via `max(5, round(effectiveN * 0.08))` */
   minSupport?: number;
+  /** Minimum total items (`highCount + lowCount`) required to calibrate a distinct-mod tag pair synergy (default: `max(8, slotMinSupport)`) */
+  minPairSupport?: number;
   /** Maximum listings kept per seller account within each tier slice (default: 1; <= 0 disables cap) */
   maxItemsPerSeller?: number;
   /** Laplace smoothing constant epsilon (default: 0.05) */
@@ -100,6 +104,16 @@ export interface MetaSlotTagDelta {
   delta: number;
 }
 
+export interface MetaSlotSynergyEntry {
+  pair: string;
+  highCount: number;
+  lowCount: number;
+  highRate: number;
+  lowRate: number;
+  lift: number;
+  delta: number;
+}
+
 export interface MetaSlotReport {
   slot: string;
   highSampleSize: number;
@@ -115,6 +129,8 @@ export interface MetaSlotReport {
   topRising: MetaStatLiftEntry[];
   topFalling: MetaStatLiftEntry[];
   tagDeltas: MetaSlotTagDelta[];
+  topSynergies?: MetaSlotSynergyEntry[];
+  topAntiSynergies?: MetaSlotSynergyEntry[];
 }
 
 export interface WaystoneMetricLift {
@@ -390,6 +406,100 @@ interface StatObservation {
   lowCount: number;
   highValues: number[];
   lowValues: number[];
+}
+
+interface PairObservation {
+  pairKey: string;
+  tagA: string;
+  tagB: string;
+  highCount: number;
+  lowCount: number;
+}
+
+interface SlotPairObservations {
+  pairObsMap: Map<string, PairObservation>;
+  tagHighCounts: Map<string, number>;
+  tagLowCounts: Map<string, number>;
+}
+
+function extractSlotPairObservations(
+  slot: string,
+  items: readonly TradeListing[],
+  isHigh: boolean,
+  matcher: StatMatcher,
+  sections: readonly StatSectionCategory[],
+  acc: SlotPairObservations,
+): void {
+  const tagCounts = isHigh ? acc.tagHighCounts : acc.tagLowCounts;
+
+  for (const listing of items) {
+    const modTagSets: string[][] = [];
+    const seenTagsInItem = new Set<string>();
+
+    for (const section of sections) {
+      const lines = getSectionModLines(listing, section);
+      if (lines.length === 0) {
+        continue;
+      }
+      const matched = matcher.matchSectionLines(lines, {
+        sectionCategory: section,
+        itemCategory: slot,
+      });
+      for (const entry of matched) {
+        const match = entry.match;
+        if (!match) {
+          continue;
+        }
+        const label = cleanTemplateLabel(match.templateText);
+        const families = classifyStatTagFamilies(match.baseStatId, label);
+        if (families.length > 0) {
+          modTagSets.push(families);
+          for (const fam of families) {
+            seenTagsInItem.add(fam);
+          }
+        }
+      }
+    }
+
+    for (const tag of seenTagsInItem) {
+      tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
+    }
+
+    if (modTagSets.length < 2) {
+      continue;
+    }
+
+    const seenPairsInItem = new Map<string, { tagA: string; tagB: string }>();
+    for (let i = 0; i < modTagSets.length; i++) {
+      const tagsA = modTagSets[i]!;
+      for (let j = i + 1; j < modTagSets.length; j++) {
+        const tagsB = modTagSets[j]!;
+        for (const rawA of tagsA) {
+          for (const rawB of tagsB) {
+            if (rawA === rawB) continue;
+            const [tagA, tagB] = rawA < rawB ? [rawA, rawB] : [rawB, rawA];
+            const pairKey = `${tagA}+${tagB}`;
+            if (!seenPairsInItem.has(pairKey)) {
+              seenPairsInItem.set(pairKey, { tagA, tagB });
+            }
+          }
+        }
+      }
+    }
+
+    for (const [pairKey, { tagA, tagB }] of seenPairsInItem.entries()) {
+      let obs = acc.pairObsMap.get(pairKey);
+      if (!obs) {
+        obs = { pairKey, tagA, tagB, highCount: 0, lowCount: 0 };
+        acc.pairObsMap.set(pairKey, obs);
+      }
+      if (isHigh) {
+        obs.highCount += 1;
+      } else {
+        obs.lowCount += 1;
+      }
+    }
+  }
 }
 
 function computeMedian(values: readonly number[]): number {
@@ -812,6 +922,13 @@ export function calibrateMetaWeights(
     slotTagWeights[slot] = { ...table };
   }
 
+  const slotTagSynergies: Record<string, Record<string, number>> = {};
+  if (baseWeights.slotTagSynergies) {
+    for (const [slot, table] of Object.entries(baseWeights.slotTagSynergies)) {
+      slotTagSynergies[slot] = { ...table };
+    }
+  }
+
   const globalStatAccumulators = new Map<string, GlobalStatAccumulator>();
   const pendingSlotEntries = new Map<
     string,
@@ -836,6 +953,8 @@ export function calibrateMetaWeights(
         combinedScore: number;
       }>;
       tagDeltas: MetaSlotTagDelta[];
+      topSynergies: MetaSlotSynergyEntry[];
+      topAntiSynergies: MetaSlotSynergyEntry[];
     }
   >();
 
@@ -903,6 +1022,8 @@ export function calibrateMetaWeights(
         minSupportUsed: slotMinSupport,
         entries: [],
         tagDeltas: [],
+        topSynergies: [],
+        topAntiSynergies: [],
       });
       continue;
     }
@@ -910,6 +1031,14 @@ export function calibrateMetaWeights(
     const obsMap = new Map<string, StatObservation>();
     extractSlotStatObservations(slot, highItems, true, matcher, sections, obsMap);
     extractSlotStatObservations(slot, lowItems, false, matcher, sections, obsMap);
+
+    const pairAcc: SlotPairObservations = {
+      pairObsMap: new Map<string, PairObservation>(),
+      tagHighCounts: new Map<string, number>(),
+      tagLowCounts: new Map<string, number>(),
+    };
+    extractSlotPairObservations(slot, highItems, true, matcher, sections, pairAcc);
+    extractSlotPairObservations(slot, lowItems, false, matcher, sections, pairAcc);
 
     const eligibleEntries: Array<{
       obs: StatObservation;
@@ -1024,6 +1153,106 @@ export function calibrateMetaWeights(
 
     tagDeltas.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta));
     slotTagWeights[slot] = currentTable;
+
+    // Distinct-mod tag pair co-occurrence synergies/conflicts via PMI difference (excess interaction lift)
+    const pairMinSupport =
+      options.minPairSupport !== undefined
+        ? Math.max(1, Math.floor(options.minPairSupport))
+        : Math.max(8, slotMinSupport);
+    const pmiSmooth = Math.max(0.25, epsilon * 10);
+    const minPmiThreshold = 0.08;
+    const minInteractionLift = 0.2;
+    const minPairAbsDelta = 0.06;
+    const slotSynergyTable: Record<string, number> = {};
+    const pairEntries: MetaSlotSynergyEntry[] = [];
+
+    for (const pObs of pairAcc.pairObsMap.values()) {
+      const totalPairSupport = pObs.highCount + pObs.lowCount;
+      if (totalPairSupport < pairMinSupport) {
+        continue;
+      }
+
+      const highRate = highN > 0 ? pObs.highCount / highN : 0;
+      const lowRate = lowN > 0 ? pObs.lowCount / lowN : 0;
+
+      const countA_H = pairAcc.tagHighCounts.get(pObs.tagA) ?? 0;
+      const countB_H = pairAcc.tagHighCounts.get(pObs.tagB) ?? 0;
+      const countA_L = pairAcc.tagLowCounts.get(pObs.tagA) ?? 0;
+      const countB_L = pairAcc.tagLowCounts.get(pObs.tagB) ?? 0;
+
+      const denomH = highN + 2 * pmiSmooth;
+      const denomL = lowN + 2 * pmiSmooth;
+      const pA_H = (countA_H + pmiSmooth) / denomH;
+      const pB_H = (countB_H + pmiSmooth) / denomH;
+      const pAB_H = (pObs.highCount + pmiSmooth) / denomH;
+
+      const pA_L = (countA_L + pmiSmooth) / denomL;
+      const pB_L = (countB_L + pmiSmooth) / denomL;
+      const pAB_L = (pObs.lowCount + pmiSmooth) / denomL;
+
+      const minMargH = Math.min(countA_H, countB_H);
+      const minMargL = Math.min(countA_L, countB_L);
+      const pmiH =
+        minMargH > 0 ? (minMargH / (minMargH + 3)) * Math.log(pAB_H / (pA_H * pB_H)) : 0;
+      const pmiL =
+        minMargL > 0 ? (minMargL / (minMargL + 3)) * Math.log(pAB_L / (pA_L * pB_L)) : 0;
+      const interactionLift = pmiH - pmiL;
+
+      if (Math.abs(interactionLift) < minInteractionLift) {
+        continue;
+      }
+
+      // Anti-noise guardrails on finite samples:
+      // - Positive synergy: pair must genuinely over-co-occur in High (pmiH > 0.08)
+      //   and neither tag may be strongly negative on this slot (slotTagWeights > -0.5).
+      // - Negative anti-synergy: pair must genuinely avoid co-occurring in High (pmiH < -0.08)
+      //   and must not be more frequent in High than in Low.
+      if (interactionLift > 0) {
+        const weightA = currentTable[pObs.tagA] ?? 0;
+        const weightB = currentTable[pObs.tagB] ?? 0;
+        if (pmiH <= minPmiThreshold || weightA <= -0.5 || weightB <= -0.5) {
+          continue;
+        }
+      } else {
+        if (pmiH >= -minPmiThreshold || highRate > lowRate) {
+          continue;
+        }
+      }
+
+      const pairShrinkage = totalPairSupport / (totalPairSupport + 12);
+      const delta = round3(
+        clampMetaWeight(interactionLift * pairShrinkage * 0.4, META_SYNERGY_MIN, META_SYNERGY_MAX),
+      );
+      if (Math.abs(delta) < minPairAbsDelta) {
+        continue;
+      }
+      slotSynergyTable[pObs.pairKey] = delta;
+      pairEntries.push({
+        pair: pObs.pairKey,
+        highCount: pObs.highCount,
+        lowCount: pObs.lowCount,
+        highRate: round4(highRate),
+        lowRate: round4(lowRate),
+        lift: round3(interactionLift),
+        delta,
+      });
+    }
+
+    if (Object.keys(slotSynergyTable).length > 0) {
+      slotTagSynergies[slot] = slotSynergyTable;
+    } else {
+      delete slotTagSynergies[slot];
+    }
+
+    const topSynergies = pairEntries
+      .filter((p) => p.delta > 0)
+      .sort((a, b) => b.delta - a.delta || b.highCount - a.highCount)
+      .slice(0, 3);
+    const topAntiSynergies = pairEntries
+      .filter((p) => p.delta < 0)
+      .sort((a, b) => a.delta - b.delta || b.lowCount - a.lowCount)
+      .slice(0, 2);
+
     pendingSlotEntries.set(slot, {
       sample,
       highEffectiveN: highN,
@@ -1035,6 +1264,8 @@ export function calibrateMetaWeights(
       minSupportUsed: slotMinSupport,
       entries: eligibleEntries,
       tagDeltas,
+      topSynergies,
+      topAntiSynergies,
     });
   }
 
@@ -1149,6 +1380,8 @@ export function calibrateMetaWeights(
       topRising,
       topFalling,
       tagDeltas: data.tagDeltas,
+      ...(data.topSynergies.length > 0 ? { topSynergies: data.topSynergies } : {}),
+      ...(data.topAntiSynergies.length > 0 ? { topAntiSynergies: data.topAntiSynergies } : {}),
     };
     if (data.sample.highTotalHits !== undefined) {
       slotReport.highTotalHits = data.sample.highTotalHits;
@@ -1181,6 +1414,9 @@ export function calibrateMetaWeights(
     statOverrides,
     sampleSummary,
   };
+  if (Object.keys(slotTagSynergies).length > 0) {
+    rawWeights.slotTagSynergies = slotTagSynergies;
+  }
   if (noteParts.length > 0) {
     rawWeights.notes = noteParts.join(' | ');
   }

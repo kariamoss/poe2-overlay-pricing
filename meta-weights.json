@@ -576,6 +576,100 @@
     "stat_3699444296": -0.302,
     "stat_2994271459": -0.4
   },
+  "slotTagSynergies": {
+    "weapon.crossbow": {
+      "Attribute+Physical": 0.1,
+      "Attribute+Critical": 0.134,
+      "Mana+Speed": -0.11,
+      "Attribute+Life": -0.188,
+      "Critical+Mana": -0.199
+    },
+    "accessory.amulet": {
+      "Rarity+Spirit": 0.1,
+      "Life+Resistance": -0.069,
+      "Elemental+Life": -0.07,
+      "Mana+Speed": -0.097,
+      "Caster+Rarity": -0.11,
+      "Attribute+Critical": -0.111,
+      "Critical+Mana": -0.089
+    },
+    "weapon.bow": {
+      "Attribute+Critical": 0.072,
+      "Critical+Gem": -0.135,
+      "Gem+Life": -0.087,
+      "Attribute+Mana": -0.107
+    },
+    "weapon.wand": {
+      "Gem+Speed": 0.088,
+      "Critical+Life": 0.092
+    },
+    "weapon.staff": {
+      "Attribute+Mana": -0.122,
+      "Life+Mana": -0.083,
+      "Attribute+Critical": -0.094,
+      "Attribute+Life": 0.192
+    },
+    "weapon.sceptre": {
+      "Life+Resistance": -0.153,
+      "Elemental+Life": -0.087,
+      "Mana+Physical": -0.095,
+      "Mana+Speed": -0.095,
+      "Attribute+Resistance": -0.083,
+      "Attack+Physical": -0.1,
+      "Elemental+Physical": -0.094,
+      "Caster+Mana": -0.072,
+      "Physical+Speed": -0.139,
+      "Physical+Resistance": -0.11
+    },
+    "armour.chest": {
+      "Damage+Spirit": 0.07,
+      "Life+Spirit": -0.086,
+      "Attribute+Spirit": -0.067,
+      "Attribute+Damage": -0.083
+    },
+    "armour.helmet": {
+      "Life+Mana": -0.134,
+      "Mana+Rarity": -0.089
+    },
+    "armour.boots": {
+      "Damage+Elemental": 0.076,
+      "Defences+Mana": -0.113
+    },
+    "armour.gloves": {
+      "Defences+Physical": -0.081,
+      "Physical+Rarity": 0.092,
+      "Attribute+Life": 0.081,
+      "Physical+Speed": 0.132,
+      "Attribute+Mana": -0.139
+    },
+    "armour.quiver": {
+      "Attribute+Life": -0.144,
+      "Attribute+Mana": -0.142
+    },
+    "accessory.ring": {
+      "Mana+Physical": -0.061,
+      "Defences+Mana": -0.116,
+      "Attribute+Rarity": 0.075,
+      "Attribute+Defences": -0.104
+    },
+    "accessory.belt": {
+      "Damage+Resistance": -0.068,
+      "Charm+Physical": -0.064,
+      "Attribute+Physical": -0.083,
+      "Attribute+Damage": -0.131,
+      "Mana+Physical": -0.184,
+      "Damage+Mana": -0.151
+    },
+    "jewel": {
+      "Caster+Critical": 0.103,
+      "Defences+Speed": -0.061,
+      "Attack+Defences": -0.119,
+      "Defences+Elemental": -0.134
+    },
+    "sanctum.relic": {
+      "Damage+Resistance": 0.06
+    }
+  },
   "sampleSummary": {
     "totalHighItems": 1520,
     "totalLowItems": 1520,

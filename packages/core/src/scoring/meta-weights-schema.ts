@@ -25,6 +25,8 @@ export interface MetaWeights {
   slotTagWeights: Record<string, Record<string, number>>;
   /** Static score bonuses/penalties keyed by Trade2 bare `stat_*` ID (or full hash) */
   statOverrides: Record<string, number>;
+  /** Optional calibrated tag-pair co-occurrence synergies per slot (`"TagA+TagB"` sorted, clamped in [-0.8, +0.8]) */
+  slotTagSynergies?: Record<string, Record<string, number>>;
   /** Optional human-readable notes or manual override annotations */
   notes?: string;
   /** Optional summary of market sample sizes used during calibration */
@@ -45,6 +47,8 @@ export const META_WEIGHT_MIN = -3.0;
 export const META_WEIGHT_MAX = 4.0;
 export const META_OVERRIDE_CALIBRATED_MIN = -2.0;
 export const META_OVERRIDE_CALIBRATED_MAX = 3.5;
+export const META_SYNERGY_MIN = -0.8;
+export const META_SYNERGY_MAX = 0.8;
 
 const VALID_SOURCES = new Set<MetaWeightsSource>(['default', 'meta-sync', 'custom']);
 
@@ -301,6 +305,48 @@ export function validateMetaWeights(
     if (raw['notes'].trim().length > 0) {
       result.notes = raw['notes'].trim();
     }
+  }
+
+  if (raw['slotTagSynergies'] !== undefined) {
+    const rawSyn = raw['slotTagSynergies'];
+    if (!isPlainObject(rawSyn)) {
+      return { ok: false, error: 'Champ "slotTagSynergies" invalide (objet attendu).' };
+    }
+    const slotTagSynergies: Record<string, Record<string, number>> = {};
+    for (const [slot, table] of Object.entries(rawSyn)) {
+      const trimmedSlot = slot.trim();
+      if (!trimmedSlot) {
+        return { ok: false, error: 'Nom de catégorie vide dans "slotTagSynergies".' };
+      }
+      if (!isPlainObject(table)) {
+        return {
+          ok: false,
+          error: `Catégorie "${trimmedSlot}" invalide dans "slotTagSynergies" (objet attendu).`,
+        };
+      }
+      const cleanTable: Record<string, number> = {};
+      for (const [pairKey, val] of Object.entries(table)) {
+        const trimmedPair = pairKey.trim();
+        if (!trimmedPair) {
+          return { ok: false, error: `Paire vide dans "slotTagSynergies.${trimmedSlot}".` };
+        }
+        if (typeof val !== 'number' || !Number.isFinite(val)) {
+          return {
+            ok: false,
+            error: `Synergie invalide pour "${trimmedSlot}.${trimmedPair}" (nombre fini attendu).`,
+          };
+        }
+        const clamped = roundWeight(clampMetaWeight(val, META_SYNERGY_MIN, META_SYNERGY_MAX));
+        if (clamped !== roundWeight(val)) {
+          warnings.push(
+            `Synergie clampée pour ${trimmedSlot}.${trimmedPair} (${val} -> ${clamped}).`,
+          );
+        }
+        cleanTable[trimmedPair] = clamped;
+      }
+      slotTagSynergies[trimmedSlot] = cleanTable;
+    }
+    result.slotTagSynergies = slotTagSynergies;
   }
 
   if (raw['sampleSummary'] !== undefined) {

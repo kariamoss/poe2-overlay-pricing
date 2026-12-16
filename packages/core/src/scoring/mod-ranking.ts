@@ -7,6 +7,11 @@ import {
   type PseudoModsEvaluation,
 } from '../parser/pseudo-mods.js';
 import { DEFAULT_META_WEIGHTS, type MetaWeights } from './default-meta-weights.js';
+import {
+  computeItemSynergies,
+  type OffensiveArchetype,
+  type SynergyKind,
+} from './synergy.js';
 
 export interface TagScoreContribution {
   tag: string;
@@ -26,6 +31,9 @@ export interface ModScoreExplanation {
   overrideScore: number;
   overrideStatId?: string;
   lowTierCapApplied?: number;
+  synergyDelta?: number;
+  synergyReason?: string;
+  synergyKind?: SynergyKind;
 }
 
 export interface RankedMod {
@@ -108,6 +116,7 @@ export interface ItemRankingResult {
   rankedProperties: RankedProperty[];
   pseudoEvaluation: PseudoModsEvaluation;
   selectedFilters: SelectedFilterCandidate[];
+  dominantArchetype?: OffensiveArchetype | null;
 }
 
 export interface RankItemOptions {
@@ -591,6 +600,30 @@ export function rankItemMods(
     });
   }
 
+  const synergyAnalysis = computeItemSynergies(
+    item,
+    rawRankedMods.map((rm) => ({ mod: rm.mod, score: rm.score })),
+    metaWeights,
+  );
+  for (const rm of rawRankedMods) {
+    const syn = synergyAnalysis.byModId[rm.mod.id];
+    if (!syn) continue;
+    let nextScore = round4(rm.score + syn.synergyDelta);
+    if (rm.explanation.lowTierCapApplied !== undefined && syn.synergyDelta > 0) {
+      const lowTierCeiling = round4(
+        rm.explanation.lowTierCapApplied + rm.explanation.overrideScore,
+      );
+      nextScore = Math.min(nextScore, lowTierCeiling);
+    }
+    rm.score = nextScore;
+    scoreByModId.set(rm.mod.id, rm.score);
+    rm.explanation.synergyDelta = syn.synergyDelta;
+    rm.explanation.synergyKind = syn.synergyKind;
+    if (syn.synergyReason) {
+      rm.explanation.synergyReason = syn.synergyReason;
+    }
+  }
+
   const rawRankedPseudo: Array<Omit<RankedPseudoMod, 'normalized'>> = [];
   for (const pseudo of pseudoEvaluation.pseudoMods) {
     if (pseudo.hidden) {
@@ -960,5 +993,6 @@ export function rankItemMods(
     rankedProperties,
     pseudoEvaluation,
     selectedFilters,
+    dominantArchetype: synergyAnalysis.dominantArchetype,
   };
 }

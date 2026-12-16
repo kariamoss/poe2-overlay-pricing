@@ -28,6 +28,7 @@ import {
   type ItemRankingResult,
   type ModScoreExplanation,
 } from './mod-ranking.js';
+import { computeItemSynergies, type SynergyKind } from './synergy.js';
 
 export type PoE2Item = ParsedItem;
 
@@ -78,8 +79,14 @@ export interface WellOfSoulsOption {
   tierLabel: string;
   /** Canonical tag families used for meta scoring */
   tags: string[];
-  /** Meta score computed by `scoreMod(..., metaWeights)` */
+  /** Meta score computed by `scoreMod(..., metaWeights)` adjusted by synergyDelta */
   metaScore: number;
+  /** Synergy / conflict delta in [-0.8, +0.8] relative to the item's existing mods */
+  synergyDelta: number;
+  /** Short readable explanation for synergy or off-build conflict */
+  synergyReason: string;
+  /** Synergy classification */
+  synergyKind: SynergyKind;
   /** Structured explanation from `scoreMod` */
   scoreExplanation: ModScoreExplanation | null;
   /** True only for the top-ranked choice when `metaScore >= 2.0` */
@@ -1034,6 +1041,13 @@ export function evaluateWellOfSoulsOptions(
     baselineItem.mods.splice(existingDesecratedIdx, 1);
   }
   const beforeStats = computeAggregatedStats(baselineItem);
+  const baselineRanking = rankItemMods(baselineItem, { metaWeights });
+  const baselineDominant = baselineRanking.dominantArchetype ?? null;
+  const baselineSynergy = computeItemSynergies(
+    baselineItem,
+    baselineRanking.rankedMods.map((rm) => ({ mod: rm.mod, score: rm.score })),
+    metaWeights,
+  );
 
   const evaluated: WellOfSoulsOption[] = cleanedLines.map((entry, idx) => {
     const statMatch = matches[idx] ?? null;
@@ -1080,6 +1094,7 @@ export function evaluateWellOfSoulsOptions(
 
     let score = 0;
     let explanation: ModScoreExplanation | null = null;
+    let baseScore = 0;
     if (statMatch) {
       const scored = scoreMod(
         candidateMod,
@@ -1088,6 +1103,7 @@ export function evaluateWellOfSoulsOptions(
         item.itemLevel,
         item.category,
       );
+      baseScore = scored.score;
       score = scored.score;
       explanation = scored.explanation;
     }
@@ -1109,6 +1125,50 @@ export function evaluateWellOfSoulsOptions(
     const statDeltas = buildStatDeltas(beforeStats, afterStats, statMatch);
     const simulatedRanking = rankItemMods(simulatedItem, { metaWeights });
 
+    let synergyDelta = 0;
+    let synergyReason = '';
+    let synergyKind: SynergyKind = 'neutral';
+    if (statMatch) {
+      const rankedCandidate = simulatedRanking.rankedMods.find(
+        (rm) => rm.mod.id === candidateMod.id,
+      );
+      if (rankedCandidate) {
+        score = rankedCandidate.score;
+        explanation = rankedCandidate.explanation;
+        synergyDelta = rankedCandidate.explanation.synergyDelta ?? 0;
+        synergyReason = rankedCandidate.explanation.synergyReason ?? '';
+        synergyKind = rankedCandidate.explanation.synergyKind ?? 'neutral';
+
+        if (synergyKind === 'neutral' && baselineDominant !== null) {
+          const baselineAxisScore = baselineSynergy.archetypeScores[baselineDominant];
+          if (baseScore < baselineAxisScore) {
+            const forced = computeItemSynergies(
+              simulatedItem,
+              simulatedRanking.rankedMods.map((rm) => ({
+                mod: rm.mod,
+                score: rm.mod.id === candidateMod.id ? baseScore : rm.score,
+              })),
+              metaWeights,
+              { forcedDominantArchetype: baselineDominant },
+            );
+            const forcedSyn = forced.byModId[candidateMod.id];
+            if (forcedSyn && forcedSyn.synergyDelta !== 0) {
+              synergyDelta = forcedSyn.synergyDelta;
+              synergyReason = forcedSyn.synergyReason;
+              synergyKind = forcedSyn.synergyKind;
+              score = Math.round((baseScore + synergyDelta + Number.EPSILON) * 10_000) / 10_000;
+              explanation = {
+                ...explanation,
+                synergyDelta,
+                synergyKind,
+                ...(synergyReason ? { synergyReason } : {}),
+              };
+            }
+          }
+        }
+      }
+    }
+
     const prefixChar = slotAffixType === 'prefix' ? 'P' : 'S';
     const tierLabel = tier ? `${prefixChar}${tier.current}` : `${prefixChar}?`;
 
@@ -1124,6 +1184,9 @@ export function evaluateWellOfSoulsOptions(
       tierLabel,
       tags,
       metaScore: score,
+      synergyDelta,
+      synergyReason,
+      synergyKind,
       scoreExplanation: explanation,
       isRecommended: false,
       statDeltas,

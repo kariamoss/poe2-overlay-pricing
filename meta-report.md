@@ -64,6 +64,15 @@
 | Critical | 3.00 | -0.13 | **2.93** | -0.07 |
 | Life | 1.00 | -0.04 | **0.98** | -0.02 |
 
+### Synergies détectées
+
+| Paire (mods distincts) | Type | High | Low | Lift | Delta |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `Attribute+Critical` | Synergie (+) | 8 (10%) | 6 (8%) | +0.62 | **+0.13** |
+| `Attribute+Physical` | Synergie (+) | 20 (25%) | 14 (18%) | +0.34 | **+0.10** |
+| `Critical+Mana` | Anti-synergie (-) | 1 (1%) | 9 (11%) | -1.09 | **-0.20** |
+| `Attribute+Life` | Anti-synergie (-) | 2 (3%) | 11 (14%) | -0.90 | **-0.19** |
+
 ## accessory.amulet
 
 Échantillon retenu : **80H / 80L** (hits: 10000H / 2986L) — `minSupport=6`, 34 stats éligibles.
@@ -103,6 +112,14 @@
 | Resistance | 2.00 | 0.15 | **2.07** | +0.07 |
 | Attribute | 1.00 | 0.01 | **1.01** | +0.01 |
 
+### Synergies détectées
+
+| Paire (mods distincts) | Type | High | Low | Lift | Delta |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `Rarity+Spirit` | Synergie (+) | 11 (14%) | 2 (3%) | +0.48 | **+0.10** |
+| `Attribute+Critical` | Anti-synergie (-) | 6 (8%) | 8 (10%) | -0.52 | **-0.11** |
+| `Caster+Rarity` | Anti-synergie (-) | 7 (9%) | 9 (11%) | -0.48 | **-0.11** |
+
 ## weapon.bow
 
 Échantillon retenu : **80H / 80L** (hits: 4729H / 905L) — `minSupport=6`, 29 stats éligibles.
@@ -137,6 +154,14 @@
 | Mana | -1.00 | -0.14 | **-1.07** | -0.07 |
 | Elemental | 2.00 | 0.09 | **2.04** | +0.04 |
 
+### Synergies détectées
+
+| Paire (mods distincts) | Type | High | Low | Lift | Delta |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `Attribute+Critical` | Synergie (+) | 9 (11%) | 6 (8%) | +0.33 | **+0.07** |
+| `Critical+Gem` | Anti-synergie (-) | 7 (9%) | 8 (10%) | -0.61 | **-0.14** |
+| `Attribute+Mana` | Anti-synergie (-) | 4 (5%) | 9 (11%) | -0.52 | **-0.11** |
+
 ## weapon.wand
 
 Échantillon retenu : **80H / 80L** (hits: 3360H / 1059L) — `minSupport=6`, 28 stats éligibles.
@@ -167,6 +192,13 @@ _Aucune stat dévalorisée (score < 0)._
 | Mana | -1.00 | -0.06 | **-1.03** | -0.03 |
 | Critical | 3.00 | 0.00 | **3.00** | +0.00 |
 
+### Synergies détectées
+
+| Paire (mods distincts) | Type | High | Low | Lift | Delta |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `Critical+Life` | Synergie (+) | 9 (11%) | 5 (6%) | +0.43 | **+0.09** |
+| `Gem+Speed` | Synergie (+) | 38 (48%) | 9 (11%) | +0.28 | **+0.09** |
+
 ## weapon.staff
 
 Échantillon retenu : **80H / 80L** (hits: 6267H / 1047L) — `minSupport=6`, 29 stats éligibles.
@@ -195,6 +227,14 @@ _Aucune stat dévalorisée (score < 0)._
 | Critical | 3.00 | 0.34 | **3.17** | +0.17 |
 | Elemental | 2.00 | 0.24 | **2.12** | +0.12 |
 | Mana | -1.00 | -0.07 | **-1.04** | -0.04 |
+
+### Synergies détectées
+
+| Paire (mods distincts) | Type | High | Low | Lift | Delta |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `Attribute+Life` | Synergie (+) | 5 (6%) | 3 (4%) | +1.20 | **+0.19** |
+| `Attribute+Mana` | Anti-synergie (-) | 10 (13%) | 25 (31%) | -0.41 | **-0.12** |
+| `Attribute+Critical` | Anti-synergie (-) | 6 (8%) | 9 (11%) | -0.42 | **-0.09** |
 
 ## weapon.sceptre
 
@@ -227,6 +267,13 @@ _Aucune stat dévalorisée (score < 0)._
 | Resistance | 2.00 | -0.21 | **1.89** | -0.11 |
 | Mana | -1.00 | -0.13 | **-1.06** | -0.07 |
 | Attack | -2.00 | 0.12 | **-1.94** | +0.06 |
+
+### Synergies détectées
+
+| Paire (mods distincts) | Type | High | Low | Lift | Delta |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `Life+Resistance` | Anti-synergie (-) | 6 (8%) | 16 (20%) | -0.59 | **-0.15** |
+| `Physical+Speed` | Anti-synergie (-) | 2 (3%) | 7 (9%) | -0.81 | **-0.14** |
 
 ## armour.chest
 
@@ -261,6 +308,14 @@ _Aucune stat dévalorisée (score < 0)._
 | Defences | 2.00 | 0.33 | **2.17** | +0.17 |
 | Life | 2.00 | -0.28 | **1.86** | -0.14 |
 | Attribute | 2.00 | -0.10 | **1.95** | -0.05 |
+
+### Synergies détectées
+
+| Paire (mods distincts) | Type | High | Low | Lift | Delta |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `Damage+Spirit` | Synergie (+) | 8 (10%) | 3 (4%) | +0.37 | **+0.07** |
+| `Life+Spirit` | Anti-synergie (-) | 11 (14%) | 12 (15%) | -0.33 | **-0.09** |
+| `Attribute+Damage` | Anti-synergie (-) | 4 (5%) | 8 (10%) | -0.41 | **-0.08** |
 
 ## armour.helmet
 
@@ -299,6 +354,13 @@ _Aucune stat dévalorisée (score < 0)._
 | Attribute | 2.00 | -0.18 | **1.91** | -0.09 |
 | Life | 2.00 | 0.05 | **2.02** | +0.03 |
 
+### Synergies détectées
+
+| Paire (mods distincts) | Type | High | Low | Lift | Delta |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `Life+Mana` | Anti-synergie (-) | 11 (14%) | 26 (33%) | -0.44 | **-0.13** |
+| `Mana+Rarity` | Anti-synergie (-) | 6 (8%) | 7 (9%) | -0.43 | **-0.09** |
+
 ## armour.boots
 
 Échantillon retenu : **80H / 80L** (hits: 10000H / 4206L) — `minSupport=6`, 28 stats éligibles.
@@ -332,6 +394,13 @@ _Aucune stat dévalorisée (score < 0)._
 | Attribute | 1.00 | -0.17 | **0.91** | -0.09 |
 | Mana | -1.00 | -0.15 | **-1.07** | -0.07 |
 | Life | 2.00 | 0.01 | **2.01** | +0.01 |
+
+### Synergies détectées
+
+| Paire (mods distincts) | Type | High | Low | Lift | Delta |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `Damage+Elemental` | Synergie (+) | 9 (11%) | 1 (1%) | +0.42 | **+0.08** |
+| `Defences+Mana` | Anti-synergie (-) | 10 (13%) | 20 (25%) | -0.40 | **-0.11** |
 
 ## armour.gloves
 
@@ -367,6 +436,16 @@ _Aucune stat dévalorisée (score < 0)._
 | Attack | 3.00 | 0.28 | **3.14** | +0.14 |
 | Damage | 3.00 | 0.28 | **3.14** | +0.14 |
 | Mana | -1.00 | -0.24 | **-1.12** | -0.12 |
+
+### Synergies détectées
+
+| Paire (mods distincts) | Type | High | Low | Lift | Delta |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `Physical+Speed` | Synergie (+) | 7 (9%) | 1 (1%) | +0.82 | **+0.13** |
+| `Physical+Rarity` | Synergie (+) | 5 (6%) | 4 (5%) | +0.54 | **+0.09** |
+| `Attribute+Life` | Synergie (+) | 18 (23%) | 16 (20%) | +0.28 | **+0.08** |
+| `Attribute+Mana` | Anti-synergie (-) | 3 (4%) | 12 (15%) | -0.63 | **-0.14** |
+| `Defences+Physical` | Anti-synergie (-) | 17 (21%) | 24 (30%) | -0.26 | **-0.08** |
 
 ## armour.shield
 
@@ -427,6 +506,13 @@ _Aucune stat dévalorisée (score < 0)._
 | Life | 2.00 | 0.20 | **2.10** | +0.10 |
 | Critical | 3.00 | 0.17 | **3.09** | +0.09 |
 
+### Synergies détectées
+
+| Paire (mods distincts) | Type | High | Low | Lift | Delta |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `Attribute+Life` | Anti-synergie (-) | 5 (6%) | 11 (14%) | -0.63 | **-0.14** |
+| `Attribute+Mana` | Anti-synergie (-) | 3 (4%) | 15 (19%) | -0.59 | **-0.14** |
+
 ## accessory.ring
 
 Échantillon retenu : **80H / 80L** (hits: 10000H / 2651L) — `minSupport=6`, 28 stats éligibles.
@@ -464,6 +550,14 @@ _Aucune stat dévalorisée (score < 0)._
 | Mana | -1.00 | -0.06 | **-1.03** | -0.03 |
 | Speed | 1.00 | -0.04 | **0.98** | -0.02 |
 
+### Synergies détectées
+
+| Paire (mods distincts) | Type | High | Low | Lift | Delta |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `Attribute+Rarity` | Synergie (+) | 21 (26%) | 12 (15%) | +0.26 | **+0.07** |
+| `Defences+Mana` | Anti-synergie (-) | 3 (4%) | 16 (20%) | -0.47 | **-0.12** |
+| `Attribute+Defences` | Anti-synergie (-) | 5 (6%) | 16 (20%) | -0.41 | **-0.10** |
+
 ## accessory.belt
 
 Échantillon retenu : **80H / 80L** (hits: 4639H / 1360L) — `minSupport=6`, 25 stats éligibles.
@@ -499,6 +593,13 @@ _Aucune stat dévalorisée (score < 0)._
 | Mana | -1.00 | -0.07 | **-1.03** | -0.03 |
 | Attribute | 2.00 | 0.04 | **2.02** | +0.02 |
 
+### Synergies détectées
+
+| Paire (mods distincts) | Type | High | Low | Lift | Delta |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `Mana+Physical` | Anti-synergie (-) | 3 (4%) | 21 (26%) | -0.69 | **-0.18** |
+| `Damage+Mana` | Anti-synergie (-) | 5 (6%) | 21 (26%) | -0.55 | **-0.15** |
+
 ## jewel
 
 Échantillon retenu : **80H / 80L** (hits: 6996H / 4201L) — `minSupport=6`, 28 stats éligibles.
@@ -531,6 +632,14 @@ _Aucune stat dévalorisée (score < 0)._
 | Damage | 3.00 | 0.21 | **3.10** | +0.10 |
 | Critical | 3.00 | -0.17 | **2.92** | -0.08 |
 | Mana | -1.00 | 0.00 | **-1.00** | +0.00 |
+
+### Synergies détectées
+
+| Paire (mods distincts) | Type | High | Low | Lift | Delta |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `Caster+Critical` | Synergie (+) | 6 (8%) | 2 (3%) | +0.65 | **+0.10** |
+| `Defences+Elemental` | Anti-synergie (-) | 2 (3%) | 8 (10%) | -0.73 | **-0.13** |
+| `Attack+Defences` | Anti-synergie (-) | 5 (6%) | 6 (8%) | -0.62 | **-0.12** |
 
 ## map.tablet
 
@@ -591,6 +700,12 @@ _Aucune stat dévalorisée (score < 0)._
 | Sanctum | 3.00 | 0.46 | **3.23** | +0.23 |
 | Speed | 2.00 | 0.22 | **2.11** | +0.11 |
 | Defences | 2.00 | 0.04 | **2.02** | +0.02 |
+
+### Synergies détectées
+
+| Paire (mods distincts) | Type | High | Low | Lift | Delta |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `Damage+Resistance` | Synergie (+) | 12 (15%) | 0 (0%) | +0.30 | **+0.06** |
 
 ## flask.charm
 

@@ -358,6 +358,26 @@ export function renderMetaCalibrationMarkdown(
       }
       lines.push('');
     }
+
+    const topSyn = s.topSynergies ?? [];
+    const topAnti = s.topAntiSynergies ?? [];
+    if (topSyn.length > 0 || topAnti.length > 0) {
+      lines.push('### Synergies détectées');
+      lines.push('');
+      lines.push('| Paire (mods distincts) | Type | High | Low | Lift | Delta |');
+      lines.push('| --- | --- | ---: | ---: | ---: | ---: |');
+      for (const syn of topSyn) {
+        lines.push(
+          `| \`${syn.pair}\` | Synergie (+) | ${syn.highCount} (${formatPct(syn.highRate)}) | ${syn.lowCount} (${formatPct(syn.lowRate)}) | ${formatSigned(syn.lift)} | **${formatSigned(syn.delta)}** |`,
+        );
+      }
+      for (const anti of topAnti) {
+        lines.push(
+          `| \`${anti.pair}\` | Anti-synergie (-) | ${anti.highCount} (${formatPct(anti.highRate)}) | ${anti.lowCount} (${formatPct(anti.lowRate)}) | ${formatSigned(anti.lift)} | **${formatSigned(anti.delta)}** |`,
+        );
+      }
+      lines.push('');
+    }
   }
 
   if (report.waystoneSummary) {

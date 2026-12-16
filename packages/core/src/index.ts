@@ -124,6 +124,8 @@ export {
 export {
   META_OVERRIDE_CALIBRATED_MAX,
   META_OVERRIDE_CALIBRATED_MIN,
+  META_SYNERGY_MAX,
+  META_SYNERGY_MIN,
   META_WEIGHT_MAX,
   META_WEIGHT_MIN,
   clampMetaWeight,
@@ -149,12 +151,30 @@ export {
   type MetaSlotCollectionParams,
   type MetaSlotReport,
   type MetaSlotSample,
+  type MetaSlotSynergyEntry,
   type MetaSlotTagDelta,
   type MetaStatLiftEntry,
   type MetaSyncSnapshot,
   type WaystoneCalibrationSummary,
   type WaystoneMetricLift,
 } from './scoring/meta-calibrator.js';
+
+export {
+  computeItemSynergies,
+  type BaseScoredModInput,
+  type ComputeSynergiesOptions,
+  type ItemSynergyAnalysis,
+  type ModSynergyResult,
+  type OffensiveArchetype,
+  type SynergyKind,
+} from './scoring/synergy.js';
+
+export {
+  computeAffixBalance,
+  type AffixBalanceSummary,
+  type AffixDominance,
+  type AffixSideSummary,
+} from './scoring/affix-summary.js';
 
 export {
   rankItemMods,
@@ -240,6 +260,31 @@ export {
   type WellOfSoulsOption,
   type WellOfSoulsStatDelta,
 } from './scoring/well-of-souls.js';
+
+export {
+  buildRecombinatorTradeQueryOptions,
+  checkRecombinatorCompatibility,
+  computeRecombinatorEv,
+  evaluateRecombinatorCombo,
+  extractRecombinatorModPools,
+  extractSelectablePoolMods,
+  isRecombinatorItemEligible,
+  suggestRecombinatorCombos,
+  type BuildRecombinatorTradeOptions,
+  type RecombinatorComboEvaluation,
+  type RecombinatorCompatibility,
+  type RecombinatorEligibilityResult,
+  type RecombinatorEvResult,
+  type RecombinatorEvVerdict,
+  type RecombinatorFracturedMod,
+  type RecombinatorModPools,
+  type RecombinatorModSynergyNote,
+  type RecombinatorPoolMod,
+  type RecombinatorSource,
+  type RecombinatorSuggestion,
+  type RecombinatorSuggestionRole,
+  type RecombinatorTradeQueryConfig,
+} from './scoring/recombinator.js';
 
 export {
   computeFreshnessWeight,
