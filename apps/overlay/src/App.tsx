@@ -5,8 +5,12 @@ import {
   RateLimitExceededError,
   TradeClientError,
   checkRecombinatorCompatibility,
+  compareListingMods,
+  computeAffixBalance,
   isRecombinatorItemEligible,
+  parseRitualTributeFromClipboard,
   resolveExactBaseType,
+  type ListingModComparisonResult,
   type MetaWeights,
   type ParsedItem,
   type RecombinatorComboEvaluation,
@@ -22,23 +26,28 @@ import {
   checkElevationMismatch,
   clearWellAnchor,
   copyTextToClipboard,
+  emitToInspector,
   getAutostartEnabled,
   getOverlayVersion,
   getStartupContext,
   hideAndRefocusGame,
+  hideInspectorWindow,
   hideToTray,
   openExternalReleaseUrl,
   openExternalTradeUrl,
   positionOverlayForWell,
   resizeOverlayHeight,
+  scanRitualTribute,
   scanWellOfSouls,
   setAutostartEnabled,
   setOnboardingActive,
   setPinned,
   showOnboardingCentered,
   type ElevationStatus,
+  type InspectorHoverEvent,
   type ItemCapturedEvent,
   type Poe2LifecycleEvent,
+  type RitualScanResult,
   type WellOfSoulsScanResult,
   type WindowRect,
 } from './adapters/tauri-win32.js';
@@ -47,13 +56,13 @@ import { EstimateBanner } from './components/EstimateBanner.js';
 import { FooterBar, type FooterCacheState } from './components/FooterBar.js';
 import { HeaderBar } from './components/HeaderBar.js';
 import { ItemFilterCard } from './components/ItemFilterCard.js';
-import { ListingInspector } from './components/ListingInspector.js';
 import { MarketListings } from './components/MarketListings.js';
 import { OnboardingCard } from './components/OnboardingCard.js';
 import {
   RecombinatorPanel,
   type RecombinatorItemSide,
 } from './components/RecombinatorPanel.js';
+import { RitualFavourBanner } from './components/RitualFavourBanner.js';
 import { SettingsDrawer } from './components/SettingsDrawer.js';
 import {
   pricecheckService,
@@ -69,6 +78,7 @@ import {
   applyTolerancePreset,
   buildFilterOverrides,
   buildInitialFilterRows,
+  findMedianGroupKey,
   formatAmountNumber,
   formatShortCurrency,
   fuzzyPctToTolerancePreset,
@@ -87,6 +97,7 @@ import {
   updateItemHistoryEntry,
   upsertItemHistory,
   type ItemHistoryEntry,
+  type RitualUiState,
   type WellOfSoulsUiState,
 } from './utils/item-history.js';
 
@@ -171,13 +182,14 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [converterOpen, setConverterOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.2.0');
+  const [appVersion, setAppVersion] = useState('1.3.0');
   const [autostartEnabled, setAutostartEnabledState] = useState(false);
   const [releaseInfo, setReleaseInfo] = useState<ReleaseCheckResult | null>(null);
 
   const [isPricing, setIsPricing] = useState(false);
   const [outcome, setOutcome] = useState<PricecheckOutcome | null>(null);
   const [wellOfSouls, setWellOfSouls] = useState<WellOfSoulsUiState | null>(null);
+  const [ritualState, setRitualState] = useState<RitualUiState | null>(null);
   const [lockedWellRect, setLockedWellRect] = useState<WindowRect | null>(null);
   const [errorBanner, setErrorBanner] = useState<{ title: string; detail: string } | null>(null);
   const [history, setHistory] = useState<ItemHistoryEntry[]>([]);
@@ -199,9 +211,12 @@ export function App() {
   );
   const [isDirty, setIsDirty] = useState(false);
 
-  // Listing inspector state
+  // Listing inspector state (rendered in dedicated secondary Tauri window)
   const [inspectedGroupKey, setInspectedGroupKey] = useState<string | null>(null);
-  const [inspectedIndex, setInspectedIndex] = useState(0);
+  const [inspectedPinned, setInspectedPinned] = useState(false);
+  const inspectedPinnedRef = useRef(inspectedPinned);
+  inspectedPinnedRef.current = inspectedPinned;
+  const closeInspectorTimerRef = useRef<number | null>(null);
 
   // Recombinator analyzer state (0 Trade2 calls on open)
   const [recombinatorOpen, setRecombinatorOpen] = useState(false);
@@ -221,7 +236,7 @@ export function App() {
   settingsRef.current = settings;
   const initialOnboardingCheckedRef = useRef(false);
   const bootCoordinatorRef = useRef(new DeferredBootCoordinator());
-  const appVersionRef = useRef('1.2.0');
+  const appVersionRef = useRef('1.3.0');
 
   const shellRef = useRef<HTMLDivElement | null>(null);
   const headerWrapRef = useRef<HTMLDivElement | null>(null);
@@ -261,7 +276,8 @@ export function App() {
       setIsDirty(false);
       setRateLimit(result.rateLimit);
       setInspectedGroupKey(null);
-      setInspectedIndex(0);
+      setInspectedPinned(false);
+      void hideInspectorWindow();
     },
     [],
   );
@@ -291,6 +307,7 @@ export function App() {
       setIsDirty(entry.isDirty);
       setErrorBanner(entry.errorBanner);
       setWellOfSouls(entry.wellOfSouls ?? null);
+      setRitualState(entry.ritual ?? null);
       lockWellAnchor(entry.wellOfSouls?.wellPanelRect ?? null);
       setSettingsOpen(false);
       setRecombinatorOpen(false);
@@ -458,13 +475,39 @@ export function App() {
       setSettingsOpen(false);
       setConverterOpen(false);
       setInspectedGroupKey(null);
+      setInspectedPinned(false);
+      void hideInspectorWindow();
       setRecombinatorOpen(false);
       setWellOfSouls(null);
       lockWellAnchor(null);
       setIsPricing(true);
 
+      const clipboardRitual = parseRitualTributeFromClipboard(rawText);
       const shouldScanWell =
         triggerMeta?.source === 'hotkey' && /desecrated/i.test(rawText);
+      const shouldScanRitual =
+        triggerMeta?.source === 'hotkey' && !shouldScanWell;
+
+      if (clipboardRitual) {
+        setRitualState({
+          scanning: shouldScanRitual,
+          detected: true,
+          ...(clipboardRitual.tributeCost !== undefined
+            ? { tributeCost: clipboardRitual.tributeCost }
+            : {}),
+          ...(clipboardRitual.deferCost !== undefined
+            ? { deferCost: clipboardRitual.deferCost }
+            : {}),
+          source: 'clipboard',
+        });
+      } else if (shouldScanRitual) {
+        setRitualState({
+          scanning: true,
+          detected: false,
+        });
+      } else {
+        setRitualState(null);
+      }
 
       const wellPromise: Promise<WellOfSoulsScanResult | null> = shouldScanWell
         ? scanWellOfSouls(triggerMeta.cursorX, triggerMeta.cursorY, false)
@@ -487,6 +530,18 @@ export function App() {
             })
         : Promise.resolve(null);
 
+      const ritualPromise: Promise<RitualScanResult | null> = shouldScanRitual
+        ? scanRitualTribute(triggerMeta.cursorX, triggerMeta.cursorY, false)
+            .then((scan) => {
+              console.debug('[Ritual] auto-scan:', scan);
+              return scan;
+            })
+            .catch((err) => {
+              console.warn('[Ritual] auto-scan failed:', err);
+              return null;
+            })
+        : Promise.resolve(null);
+
       try {
         const result = await pricecheckService.priceItem(rawText);
         if (requestIdRef.current !== reqId) {
@@ -497,7 +552,8 @@ export function App() {
           result.item.states.desecrated ||
           result.item.mods.some((m) => m.section === 'desecrated' || m.unrevealed);
 
-        let wellScan = await wellPromise;
+        const [wellScanInit, ritualScan] = await Promise.all([wellPromise, ritualPromise]);
+        let wellScan = wellScanInit;
         if (
           !shouldScanWell &&
           triggerMeta?.source === 'hotkey' &&
@@ -535,6 +591,21 @@ export function App() {
           };
         }
 
+        let nextRitualState: RitualUiState | null = null;
+        if (!wellState?.detected && (clipboardRitual || ritualScan?.detected)) {
+          const mergedCost = clipboardRitual?.tributeCost ?? ritualScan?.tributeCost;
+          const mergedDefer = clipboardRitual?.deferCost ?? ritualScan?.deferCost;
+          const mergedAvail = ritualScan?.availableTribute;
+          nextRitualState = {
+            scanning: false,
+            detected: true,
+            ...(mergedCost !== undefined ? { tributeCost: mergedCost } : {}),
+            ...(mergedDefer !== undefined ? { deferCost: mergedDefer } : {}),
+            ...(mergedAvail !== undefined ? { availableTribute: mergedAvail } : {}),
+            source: clipboardRitual?.tributeCost !== undefined ? 'clipboard' : 'ocr',
+          };
+        }
+
         const initialRows = buildInitialFilterRows(
           result.item,
           result.ranking,
@@ -548,6 +619,10 @@ export function App() {
             triggerMeta?.source === 'hotkey'
               ? wellState
               : (wellState ?? existing?.wellOfSouls ?? null);
+          const mergedRitual =
+            triggerMeta?.source === 'hotkey'
+              ? nextRitualState
+              : (nextRitualState ?? existing?.ritual ?? null);
           const newEntry: ItemHistoryEntry = {
             rawText,
             outcome: result,
@@ -561,11 +636,13 @@ export function App() {
             isDirty: false,
             errorBanner: null,
             wellOfSouls: mergedWell,
+            ritual: mergedRitual,
           };
           return upsertItemHistory(prev, newEntry);
         });
         setHistoryIndex(0);
         setWellOfSouls(wellState);
+        setRitualState(nextRitualState);
         syncOutcomeToControls(result, 'auto', initialTolerance, initialRows);
 
         if (wellState?.evaluation) {
@@ -578,6 +655,7 @@ export function App() {
         setOutcome(null);
         setFilterRows([]);
         setWellOfSouls(null);
+        setRitualState(null);
         lockWellAnchor(null);
         setRateLimit(pricecheckService.getRateLimitSnapshot());
         setErrorBanner(formatErrorMessage(err));
@@ -607,6 +685,8 @@ export function App() {
 
       setErrorBanner(null);
       setInspectedGroupKey(null);
+      setInspectedPinned(false);
+      void hideInspectorWindow();
       setIsPricing(true);
 
       const effectiveRows = opts?.rows ?? filterRows;
@@ -899,6 +979,7 @@ export function App() {
             isDirty,
             errorBanner,
             wellOfSouls,
+            ritual: ritualState,
           })),
         );
       }
@@ -919,6 +1000,7 @@ export function App() {
       outcome,
       priceOption,
       restoreHistoryEntry,
+      ritualState,
       status,
       wellOfSouls,
     ],
@@ -965,6 +1047,8 @@ export function App() {
     setSettingsOpen(false);
     setConverterOpen(false);
     setInspectedGroupKey(null);
+    setInspectedPinned(false);
+    void hideInspectorWindow();
     setRecombinatorOpen(false);
     setOnboardingOpen(true);
     requestAnimationFrame(() => {
@@ -1195,20 +1279,163 @@ export function App() {
       outcome.estimate?.evaluatedListings ?? [],
       outcome.rates,
       outcome.staticData,
+      Date.now(),
+      outcome.estimate?.hasEstimate ? outcome.estimate.estimatedExalted : undefined,
     );
   }, [outcome]);
 
-  const inspectedGroup = useMemo(
-    () => (inspectedGroupKey ? priceGroups.find((g) => g.key === inspectedGroupKey) ?? null : null),
-    [inspectedGroupKey, priceGroups],
+  const medianGroupKey = useMemo(
+    () =>
+      findMedianGroupKey(
+        priceGroups,
+        outcome?.estimate?.hasEstimate ? outcome.estimate.estimatedExalted : undefined,
+      ),
+    [outcome, priceGroups],
   );
 
-  const handleInspectGroup = useCallback((group: PriceGroup) => {
-    setConverterOpen(false);
-    setRecombinatorOpen(false);
-    setInspectedGroupKey((prev) => (prev === group.key ? null : group.key));
-    setInspectedIndex(0);
+  const cancelCloseInspector = useCallback(() => {
+    if (closeInspectorTimerRef.current !== null) {
+      window.clearTimeout(closeInspectorTimerRef.current);
+      closeInspectorTimerRef.current = null;
+    }
   }, []);
+
+  const handleCloseInspector = useCallback(() => {
+    cancelCloseInspector();
+    setInspectedGroupKey(null);
+    setInspectedPinned(false);
+    void hideInspectorWindow();
+  }, [cancelCloseInspector]);
+
+  const scheduleCloseInspector = useCallback(() => {
+    cancelCloseInspector();
+    if (inspectedPinnedRef.current) {
+      return;
+    }
+    closeInspectorTimerRef.current = window.setTimeout(() => {
+      closeInspectorTimerRef.current = null;
+      if (!inspectedPinnedRef.current) {
+        setInspectedGroupKey(null);
+        void hideInspectorWindow();
+      }
+    }, 200);
+  }, [cancelCloseInspector]);
+
+  const activeStaticDataForInspector =
+    outcome?.staticData ??
+    (cacheState.status === 'ready' ? cacheState.snapshot.staticData : undefined);
+
+  const openInspectorWindow = useCallback(
+    (group: PriceGroup, anchorYOffset: number, pin: boolean) => {
+      cancelCloseInspector();
+      setConverterOpen(false);
+      if (pin) {
+        setRecombinatorOpen(false);
+      }
+      setInspectedGroupKey(group.key);
+      if (pin) {
+        setInspectedPinned(true);
+      }
+      const statMatcher = pricecheckService.getStatMatcher();
+      const modComparisons: Record<string, ListingModComparisonResult> = {};
+      if (outcome?.item && statMatcher) {
+        for (const entry of group.entries) {
+          modComparisons[entry.listing.id] = compareListingMods(
+            outcome.item,
+            entry.listing,
+            statMatcher,
+            activeMetaWeights,
+          );
+        }
+      }
+      const mainModsEl = shellRef.current?.querySelector('.mods-list') as HTMLElement | null;
+      const mainModsTopLogical =
+        mainModsEl && mainModsEl.getBoundingClientRect().height > 0
+          ? Math.round(mainModsEl.getBoundingClientRect().top)
+          : undefined;
+      void emitToInspector({
+        group,
+        index: 0,
+        ...(outcome?.item ? { currentItem: outcome.item } : {}),
+        ...(outcome?.ranking ? { currentRanking: outcome.ranking } : {}),
+        ...(Object.keys(modComparisons).length > 0 ? { modComparisons } : {}),
+        ...(activeStaticDataForInspector ? { staticData: activeStaticDataForInspector } : {}),
+        anchorYOffset,
+        ...(mainModsTopLogical !== undefined ? { mainModsTopLogical } : {}),
+        uiScale: settings.uiScale,
+        fontStyle: settings.fontStyle,
+      });
+    },
+    [
+      activeMetaWeights,
+      activeStaticDataForInspector,
+      cancelCloseInspector,
+      outcome?.item,
+      outcome?.ranking,
+      settings.fontStyle,
+      settings.uiScale,
+    ],
+  );
+
+  const handleHoverInspectGroup = useCallback(
+    (group: PriceGroup, anchorYOffset = 0) => {
+      cancelCloseInspector();
+      if (inspectedPinnedRef.current) {
+        return;
+      }
+      openInspectorWindow(group, anchorYOffset, false);
+    },
+    [cancelCloseInspector, openInspectorWindow],
+  );
+
+  const handleInspectGroup = useCallback(
+    (group: PriceGroup, anchorYOffset = 0) => {
+      if (inspectedGroupKey === group.key && inspectedPinned) {
+        handleCloseInspector();
+        return;
+      }
+      openInspectorWindow(group, anchorYOffset, true);
+    },
+    [handleCloseInspector, inspectedGroupKey, inspectedPinned, openInspectorWindow],
+  );
+
+  useEffect(() => {
+    let active = true;
+    const unlisteners: Array<() => void> = [];
+
+    const bindInspectorEvents = async () => {
+      try {
+        const unlistenHover = await listen<InspectorHoverEvent>('inspector:hover', (event) => {
+          if (!active) return;
+          if (event.payload.hovering) {
+            cancelCloseInspector();
+          } else {
+            scheduleCloseInspector();
+          }
+        });
+        unlisteners.push(unlistenHover);
+
+        const unlistenClosed = await listen('inspector:closed', () => {
+          if (!active) return;
+          cancelCloseInspector();
+          setInspectedGroupKey(null);
+          setInspectedPinned(false);
+        });
+        unlisteners.push(unlistenClosed);
+      } catch {
+        // Ignore outside Tauri runtime
+      }
+    };
+
+    void bindInspectorEvents();
+    return () => {
+      active = false;
+      cancelCloseInspector();
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
+    };
+  }, [cancelCloseInspector, scheduleCloseInspector]);
 
   const recombinatorItemA = useMemo<RecombinatorItemSide | null>(() => {
     if (!outcome || !isRecombinatorItemEligible(outcome.item).eligible) {
@@ -1259,6 +1486,8 @@ export function App() {
     }
     setConverterOpen(false);
     setInspectedGroupKey(null);
+    setInspectedPinned(false);
+    void hideInspectorWindow();
     setSettingsOpen(false);
     setRecombinatorPartnerRawText((prev) =>
       recombinatorPartners.some((p) => p.rawText === prev)
@@ -1335,7 +1564,7 @@ export function App() {
           footerWrap.getBoundingClientRect().height;
 
         const minDrawerHeight =
-          settingsOpen || recombinatorOpen ? 500 : inspectedGroup ? 410 : 320;
+          settingsOpen || recombinatorOpen ? 500 : 320;
         const desiredHeight = Math.ceil(Math.max(contentHeight, minDrawerHeight));
         const desiredWidth = Math.round(BASE_OVERLAY_WIDTH * settings.uiScale);
         void resizeOverlayHeight(desiredHeight, desiredWidth, lockedWellRectRef.current);
@@ -1356,7 +1585,6 @@ export function App() {
     settings.uiScale,
     settingsOpen,
     recombinatorOpen,
-    inspectedGroup,
     onboardingOpen,
     outcome,
     isPricing,
@@ -1378,21 +1606,12 @@ export function App() {
           setRecombinatorOpen(false);
           return;
         }
+        if (inspectedGroupKey && inspectedPinned) {
+          handleCloseInspector();
+          return;
+        }
         handleClose();
         return;
-      }
-
-      if (inspectedGroup && !settingsOpen && !converterOpen && !recombinatorOpen) {
-        if (event.key === 'ArrowLeft') {
-          event.preventDefault();
-          setInspectedIndex((idx) => Math.max(0, idx - 1));
-          return;
-        }
-        if (event.key === 'ArrowRight') {
-          event.preventDefault();
-          setInspectedIndex((idx) => Math.min(inspectedGroup.entries.length - 1, idx + 1));
-          return;
-        }
       }
 
       if (
@@ -1417,8 +1636,10 @@ export function App() {
   }, [
     converterOpen,
     handleClose,
+    handleCloseInspector,
     handleRerunSearch,
-    inspectedGroup,
+    inspectedGroupKey,
+    inspectedPinned,
     isDirty,
     isPricing,
     outcome,
@@ -1477,6 +1698,9 @@ export function App() {
             setConverterOpen(false);
             setOutcome(null);
             setWellOfSouls(null);
+            setRitualState(null);
+            setInspectedGroupKey(null);
+            setInspectedPinned(false);
             setFilterRows([]);
             setIsPricing(false);
             setErrorBanner({
@@ -1529,6 +1753,8 @@ export function App() {
           void setOnboardingActive(false);
           setConverterOpen(false);
           setInspectedGroupKey(null);
+          setInspectedPinned(false);
+          void hideInspectorWindow();
           setRecombinatorOpen(false);
           setSettingsOpen(true);
         });
@@ -1604,6 +1830,55 @@ export function App() {
     ? getHistoryItemDisplayName(nextHistoryEntry.outcome.item)
     : undefined;
 
+  const ritualUnitPriceEx = useMemo(() => {
+    if (!outcome) return null;
+    if (outcome.ladder.mode === 'direct-currency') {
+      return outcome.directEstimate?.supported && outcome.directEstimate.unitExalted !== undefined
+        ? outcome.directEstimate.unitExalted
+        : null;
+    }
+    return outcome.estimate?.hasEstimate && outcome.estimate.estimatedExalted !== undefined
+      ? outcome.estimate.estimatedExalted
+      : null;
+  }, [outcome]);
+
+  const handleUpdateRitualTributeCost = useCallback(
+    (nextCost: number) => {
+      const targetRawText = outcome?.item.rawText;
+      setRitualState((prev) => ({
+        ...(prev ?? { scanning: false, detected: true }),
+        scanning: false,
+        detected: true,
+        tributeCost: nextCost,
+        source: 'manual',
+      }));
+      if (targetRawText) {
+        setHistory((prev) => {
+          const idx = prev.findIndex((e) => e.rawText === targetRawText);
+          if (idx < 0) return prev;
+          return updateItemHistoryEntry(prev, idx, (existing) => ({
+            ...existing,
+            ritual: {
+              ...(existing.ritual ?? { scanning: false, detected: true }),
+              scanning: false,
+              detected: true,
+              tributeCost: nextCost,
+              source: 'manual',
+            },
+          }));
+        });
+      }
+    },
+    [outcome],
+  );
+
+  const affixBalance = useMemo(
+    () => (outcome ? computeAffixBalance(outcome.item, outcome.ranking.rankedMods) : null),
+    [outcome],
+  );
+  const isWellPanelActive = Boolean(wellOfSouls && (wellOfSouls.detected || wellOfSouls.scanning));
+  const showDetailedAffixBar = settings.showDetailedAffixBar || isWellPanelActive;
+
   return (
     <div className="overlay-shell" ref={shellRef}>
       <div
@@ -1612,6 +1887,8 @@ export function App() {
         <div ref={headerWrapRef} className="header-wrap" onMouseDown={handleHeaderMouseDown}>
           <HeaderBar
             item={outcome?.item}
+            affixBalance={affixBalance}
+            showDetailedAffixBar={showDetailedAffixBar}
             isPinned={isPinned}
             settingsOpen={settingsOpen}
             recombinatorOpen={recombinatorOpen}
@@ -1627,6 +1904,8 @@ export function App() {
             onToggleSettings={() => {
               setConverterOpen(false);
               setInspectedGroupKey(null);
+              setInspectedPinned(false);
+              void hideInspectorWindow();
               setRecombinatorOpen(false);
               setSettingsOpen((prev) => !prev);
             }}
@@ -1694,6 +1973,8 @@ export function App() {
                   onChangeIndexed={handleChangeIndexed}
                   onOpenSettings={() => {
                     setInspectedGroupKey(null);
+                    setInspectedPinned(false);
+                    void hideInspectorWindow();
                     setSettingsOpen(true);
                   }}
                   onCopyPrice={handleCopyPrice}
@@ -1703,9 +1984,23 @@ export function App() {
                   onRetry={() => void handleRerunSearch()}
                 />
 
+                {ritualState && (ritualState.detected || ritualState.scanning) && (
+                  <RitualFavourBanner
+                    ritualState={ritualState}
+                    unitPriceEx={ritualUnitPriceEx}
+                    stackSize={outcome.item.stackSize?.current ?? 1}
+                    divToExRate={outcome.rates.divineInExalted}
+                    patientDevotion={settings.ritualPatientDevotion}
+                    isPricing={isPricing}
+                    onUpdateTributeCost={handleUpdateRitualTributeCost}
+                  />
+                )}
+
                 <ItemFilterCard
                   item={outcome.item}
                   ranking={outcome.ranking}
+                  affixBalance={affixBalance}
+                  showDetailedAffixBar={showDetailedAffixBar}
                   rows={filterRows}
                   activeSelection={activeSelection}
                   activeTolerance={activeTolerance}
@@ -1727,26 +2022,18 @@ export function App() {
                   <MarketListings
                     groups={priceGroups}
                     totalHits={outcome.ladder.totalHits}
+                    medianGroupKey={medianGroupKey}
                     {...(activeStaticData ? { staticData: activeStaticData } : {})}
                     inspectedGroupKey={inspectedGroupKey}
                     onInspectGroup={handleInspectGroup}
+                    onHoverInspectGroup={handleHoverInspectGroup}
+                    onLeaveInspectTrigger={scheduleCloseInspector}
                     onCopyPrice={handleCopyPrice}
                   />
                 )}
               </div>
             )}
           </div>
-
-          {inspectedGroup && !settingsOpen && (
-            <ListingInspector
-              group={inspectedGroup}
-              index={inspectedIndex}
-              {...(activeStaticData ? { staticData: activeStaticData } : {})}
-              onChangeIndex={setInspectedIndex}
-              onCopyPrice={handleCopyPrice}
-              onClose={() => setInspectedGroupKey(null)}
-            />
-          )}
 
           {recombinatorOpen &&
             !settingsOpen &&

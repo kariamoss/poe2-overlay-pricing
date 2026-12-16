@@ -85,4 +85,21 @@ describe('user-settings MetaWeights & remote URL validation', () => {
     expect(BUNDLED_META_WEIGHTS.version).toBe(1);
     expect(Object.keys(BUNDLED_META_WEIGHTS.slotTagWeights).length).toBeGreaterThanOrEqual(15);
   });
+
+  it('defaults ritualPatientDevotion and showDetailedAffixBar to false and persists boolean toggles cleanly', () => {
+    expect(DEFAULT_USER_SETTINGS.ritualPatientDevotion).toBe(false);
+    expect(DEFAULT_USER_SETTINGS.showDetailedAffixBar).toBe(false);
+    expect(sanitizeUserSettings({}).ritualPatientDevotion).toBe(false);
+    expect(sanitizeUserSettings({}).showDetailedAffixBar).toBe(false);
+    expect(
+      sanitizeUserSettings({
+        ...DEFAULT_USER_SETTINGS,
+        ritualPatientDevotion: true,
+        showDetailedAffixBar: true,
+      }),
+    ).toMatchObject({
+      ritualPatientDevotion: true,
+      showDetailedAffixBar: true,
+    });
+  });
 });

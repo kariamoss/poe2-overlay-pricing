@@ -1,6 +1,15 @@
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
+import { emitTo } from '@tauri-apps/api/event';
 import { openUrl } from '@tauri-apps/plugin-opener';
+import type {
+  ItemRankingResult,
+  ListingModComparisonResult,
+  ParsedItem,
+  TradeStaticCategory,
+} from '@poe2-pricecheck/core';
+import type { FontStylePreset } from '../services/user-settings.js';
+import type { PriceGroup } from '../utils/filter-state.js';
 
 export interface WindowRect {
   left: number;
@@ -45,6 +54,15 @@ export interface WellOfSoulsScanResult {
   hudViewport: WindowRect | null;
   rawOcrLines: OcrLineInfo[];
   reason?: string;
+}
+
+export interface RitualScanResult {
+  detected: boolean;
+  tributeCost?: number;
+  deferCost?: number;
+  availableTribute?: number;
+  ritualPanelRect?: WindowRect;
+  rawDebugLines?: string[];
 }
 
 export interface StartupContext {
@@ -123,7 +141,7 @@ export async function getOverlayVersion(): Promise<string> {
   try {
     return await getVersion();
   } catch {
-    return '1.2.0';
+    return '1.3.0';
   }
 }
 
@@ -138,6 +156,89 @@ export async function resizeOverlayHeight(
       width: width ?? null,
       wellPanelRect: wellPanelRect ?? null,
     });
+  } catch {
+    // Ignore outside Tauri runtime
+  }
+}
+
+export interface InspectorUpdatePayload {
+  group: PriceGroup;
+  index: number;
+  currentItem?: ParsedItem;
+  currentRanking?: ItemRankingResult;
+  modComparisons?: Record<string, ListingModComparisonResult>;
+  staticData?: TradeStaticCategory[];
+  anchorYOffset: number;
+  mainModsTopLogical?: number;
+  uiScale: number;
+  fontStyle: FontStylePreset;
+}
+
+export interface InspectorHoverEvent {
+  hovering: boolean;
+}
+
+export async function showInspectorWindow(
+  heightLogical: number,
+  anchorYOffsetLogical: number,
+  widthLogical?: number,
+  desiredOffsetYLogical?: number,
+): Promise<'left' | 'right' | 'closed'> {
+  if (!hasTauriInternals()) {
+    return 'right';
+  }
+  try {
+    const res = await invoke<string>('show_inspector_window', {
+      heightLogical,
+      anchorYOffsetLogical,
+      widthLogical: widthLogical ?? null,
+      desiredOffsetYLogical: desiredOffsetYLogical ?? null,
+    });
+    return res === 'left' ? 'left' : res === 'closed' ? 'closed' : 'right';
+  } catch {
+    return 'right';
+  }
+}
+
+export async function hideInspectorWindow(): Promise<void> {
+  if (!hasTauriInternals()) {
+    return;
+  }
+  try {
+    await invoke<void>('hide_inspector_window');
+  } catch {
+    // Ignore outside Tauri runtime
+  }
+}
+
+export async function emitToInspector(payload: InspectorUpdatePayload): Promise<void> {
+  if (!hasTauriInternals()) {
+    return;
+  }
+  try {
+    await emitTo('inspector', 'inspector:update', payload);
+  } catch {
+    // Ignore outside Tauri runtime
+  }
+}
+
+export async function emitInspectorHover(hovering: boolean): Promise<void> {
+  if (!hasTauriInternals()) {
+    return;
+  }
+  try {
+    await emitTo<InspectorHoverEvent>('main', 'inspector:hover', { hovering });
+  } catch {
+    // Ignore outside Tauri runtime
+  }
+}
+
+export async function emitInspectorClosed(): Promise<void> {
+  if (!hasTauriInternals()) {
+    return;
+  }
+  try {
+    await emitTo('main', 'inspector:closed', {});
   } catch {
     // Ignore outside Tauri runtime
   }
@@ -169,6 +270,21 @@ export async function scanWellOfSouls(
   forceScan = false,
 ): Promise<WellOfSoulsScanResult> {
   return invoke<WellOfSoulsScanResult>('scan_well_of_souls', {
+    cursorX,
+    cursorY,
+    forceScan,
+  });
+}
+
+export async function scanRitualTribute(
+  cursorX: number,
+  cursorY: number,
+  forceScan = false,
+): Promise<RitualScanResult> {
+  if (!hasTauriInternals()) {
+    return { detected: false };
+  }
+  return invoke<RitualScanResult>('scan_ritual_tribute', {
     cursorX,
     cursorY,
     forceScan,

@@ -78,8 +78,12 @@ export interface PriceGroup {
   currency: string;
   displayPrice: string;
   copyNote: string;
+  boNote: string;
   priceInExalted: number | null;
   count: number;
+  uniqueSellers: number;
+  isSingleSellerCluster: boolean;
+  isUnderpricedAnomaly: boolean;
   minAgeHours: number;
   maxAgeHours: number;
   freshness: 'fresh' | 'recent' | 'aging' | 'stale';
@@ -201,6 +205,15 @@ const SECTION_ORDER: Record<ParsedMod['section'], number> = {
 
 function getModBadge(mod: ParsedMod): { text: string; variant: FilterBadgeVariant } | undefined {
   if (mod.section === 'fractured') {
+    if (mod.affixType === 'prefix' && mod.tier) {
+      return { text: `Frac P${mod.tier.current}`, variant: 'fractured' };
+    }
+    if (mod.affixType === 'suffix' && mod.tier) {
+      return { text: `Frac S${mod.tier.current}`, variant: 'fractured' };
+    }
+    if (mod.tier) {
+      return { text: `Frac T${mod.tier.current}`, variant: 'fractured' };
+    }
     return { text: 'Frac', variant: 'fractured' };
   }
   if (mod.section === 'implicit') {
@@ -417,7 +430,7 @@ export function buildInitialFilterRows(
       selectable: false,
       min: '',
       max: '',
-      scoreTooltip: 'Rareté filtrée sur Trade2 (modifiable en 1 clic)',
+      scoreTooltip: 'Filtre de rareté',
     });
   }
 
@@ -948,6 +961,13 @@ export function formatCopyPriceNote(amount: number, currency: string): string {
   return `~price ${cleanAmount} ${canonical}`;
 }
 
+/**
+ * Format a PoE2 buyout tag string (`~b/o 18 exalted`, `~b/o 1.5 divine`).
+ */
+export function formatBuyoutPriceNote(amount: number, currency: string): string {
+  return formatCopyPriceNote(amount, currency).replace(/^~price\b/, '~b/o');
+}
+
 export function formatBestCurrencyCopyNote(price: BestCurrencyResult): string {
   return formatCopyPriceNote(price.rawAmount ?? price.amount, price.currency);
 }
@@ -959,6 +979,21 @@ export function formatAgeShort(ageHours: number): string {
   return `${Math.round(ageHours / 24)}j`;
 }
 
+export function formatAgeExact(ageHours: number): string {
+  if (!Number.isFinite(ageHours) || ageHours < 0) return '?';
+  const totalMinutes = Math.round(ageHours * 60);
+  if (totalMinutes < 1) return '< 1 min';
+  if (totalMinutes < 60) return `${totalMinutes} min`;
+  if (ageHours < 24) {
+    const h = Math.floor(totalMinutes / 60);
+    const m = totalMinutes % 60;
+    return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  }
+  const days = Math.floor(ageHours / 24);
+  const remHours = Math.round(ageHours % 24);
+  return remHours > 0 ? `${days}j ${remHours}h` : `${days}j`;
+}
+
 export function formatAgeRange(minHours: number, maxHours: number): string {
   const a = formatAgeShort(minHours);
   const b = formatAgeShort(maxHours);
@@ -966,14 +1001,62 @@ export function formatAgeRange(minHours: number, maxHours: number): string {
 }
 
 export function classifyFreshness(ageHours: number): PriceGroup['freshness'] {
-  if (!Number.isFinite(ageHours) || ageHours < 1) return 'fresh';
-  if (ageHours < 24) return 'recent';
-  if (ageHours < 72) return 'aging';
+  if (!Number.isFinite(ageHours) || ageHours < 0) return 'stale';
+  if (ageHours < 0.5) return 'fresh';
+  if (ageHours < 6) return 'recent';
+  if (ageHours <= 24) return 'aging';
   return 'stale';
 }
 
+function countUniqueKnownSellers(entries: readonly PriceGroupEntry[]): number {
+  const sellers = new Set<string>();
+  for (const e of entries) {
+    const name = e.listing.accountName.trim().toLowerCase();
+    if (name && name !== 'unknown') {
+      sellers.add(name);
+    }
+  }
+  return sellers.size;
+}
+
 /**
- * Group listings sharing the exact same price (`amount` + `currency`) into compact rows.
+ * Find the price group closest to the weighted median estimate (`estimatedExalted`).
+ */
+export function findMedianGroupKey(
+  groups: readonly PriceGroup[],
+  estimatedExalted?: number,
+): string | null {
+  if (
+    estimatedExalted === undefined ||
+    !Number.isFinite(estimatedExalted) ||
+    estimatedExalted <= 0
+  ) {
+    return null;
+  }
+  let bestKey: string | null = null;
+  let bestDiff = Number.POSITIVE_INFINITY;
+  let bestIsOutlier = true;
+
+  for (const group of groups) {
+    if (group.priceInExalted === null || !Number.isFinite(group.priceInExalted)) {
+      continue;
+    }
+    const diff = Math.abs(group.priceInExalted - estimatedExalted);
+    if (
+      diff < bestDiff - 1e-9 ||
+      (Math.abs(diff - bestDiff) <= 1e-9 && bestIsOutlier && !group.allOutliers)
+    ) {
+      bestDiff = diff;
+      bestKey = group.key;
+      bestIsOutlier = group.allOutliers;
+    }
+  }
+  return bestKey;
+}
+
+/**
+ * Group listings sharing the exact same price (`amount` + `currency`) into compact rows,
+ * sorting entries from newest to oldest and flagging single-seller or stale underpriced anomalies.
  */
 export function groupMarketListings(
   listings: TradeListing[],
@@ -981,6 +1064,7 @@ export function groupMarketListings(
   rates: CurrencyRatesSnapshot,
   staticData: TradeStaticCategory[],
   nowMs = Date.now(),
+  estimatedExalted?: number,
 ): PriceGroup[] {
   const evalById = new Map(evaluatedListings.map((e) => [e.listing.id, e]));
   const groupsMap = new Map<string, PriceGroup>();
@@ -1041,8 +1125,12 @@ export function groupMarketListings(
         currency,
         displayPrice: formatCurrencyAmount(amount, currency),
         copyNote: formatCopyPriceNote(amount, currency),
+        boNote: formatBuyoutPriceNote(amount, currency),
         priceInExalted,
         count: 1,
+        uniqueSellers: 0,
+        isSingleSellerCluster: false,
+        isUnderpricedAnomaly: false,
         minAgeHours: ageHours,
         maxAgeHours: ageHours,
         freshness: classifyFreshness(ageHours),
@@ -1052,6 +1140,31 @@ export function groupMarketListings(
       groupsMap.set(key, group);
       orderedGroups.push(group);
     }
+  }
+
+  for (const group of orderedGroups) {
+    // Sort entries from most recent to oldest
+    group.entries.sort((a, b) => {
+      const aAge = Number.isFinite(a.ageHours) ? a.ageHours : Number.POSITIVE_INFINITY;
+      const bAge = Number.isFinite(b.ageHours) ? b.ageHours : Number.POSITIVE_INFINITY;
+      if (aAge !== bAge) {
+        return aAge - bAge;
+      }
+      return b.listing.indexedMs - a.listing.indexedMs;
+    });
+
+    const uniqueSellers = countUniqueKnownSellers(group.entries);
+    group.uniqueSellers = uniqueSellers;
+    group.isSingleSellerCluster = group.count >= 2 && uniqueSellers === 1;
+    group.isUnderpricedAnomaly =
+      group.count === 1 &&
+      estimatedExalted !== undefined &&
+      Number.isFinite(estimatedExalted) &&
+      estimatedExalted > 0 &&
+      group.priceInExalted !== null &&
+      group.priceInExalted < estimatedExalted * 0.4 &&
+      Number.isFinite(group.minAgeHours) &&
+      group.minAgeHours >= 2;
   }
 
   orderedGroups.sort((a, b) => {

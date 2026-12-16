@@ -1,10 +1,18 @@
-import { useState } from 'react';
-import type { TradeStaticCategory } from '@poe2-pricecheck/core';
+import { useRef, useState, type WheelEvent } from 'react';
+import type {
+  ComparedListingMod,
+  ItemRankingResult,
+  ListingModComparisonResult,
+  ParsedItem,
+  StatSectionCategory,
+  TradeStaticCategory,
+} from '@poe2-pricecheck/core';
 import {
-  formatAgeShort,
+  formatAgeExact,
   formatCurrencyAmount,
   type PriceGroup,
 } from '../utils/filter-state.js';
+import { computeListingComparison, type ComparisonStatDiff } from '../utils/item-comparison.js';
 import { CurrencyIcon } from './CurrencyIcon.js';
 import {
   CheckIcon,
@@ -17,9 +25,15 @@ import {
 interface ListingInspectorProps {
   group: PriceGroup;
   index: number;
+  currentItem?: ParsedItem;
+  currentRanking?: ItemRankingResult;
+  modComparison?: ListingModComparisonResult;
   staticData?: TradeStaticCategory[];
+  standaloneWindow?: boolean;
   onChangeIndex: (nextIndex: number) => void;
   onCopyPrice: (note: string) => void;
+  onMouseEnter?: () => void;
+  onMouseLeave?: () => void;
   onClose: () => void;
 }
 
@@ -44,15 +58,92 @@ function detailsRarityClass(rarity?: string): string {
   return `rarity-${normalizeRaritySlug(rarity)}`;
 }
 
+function sectionRowClass(section: StatSectionCategory): string {
+  if (section === 'fractured') return 'mod-row-fractured';
+  if (section === 'desecrated') return 'mod-row-desecrated';
+  if (section === 'implicit' || section === 'enchant') return 'mod-row-implicit';
+  return '';
+}
+
+function fallbackBadgeForSection(section: StatSectionCategory): {
+  text: string;
+  variant: NonNullable<ComparedListingMod['badge']>['variant'];
+} | null {
+  switch (section) {
+    case 'implicit':
+      return { text: 'Imp', variant: 'implicit' };
+    case 'enchant':
+      return { text: 'Ench', variant: 'enchant' };
+    case 'fractured':
+      return { text: 'Frac', variant: 'fractured' };
+    case 'desecrated':
+      return { text: 'Des', variant: 'desecrated' };
+    case 'crafted':
+      return { text: 'Craft', variant: 'crafted' };
+    case 'rune':
+      return { text: 'Rune', variant: 'rune' };
+    default:
+      return null;
+  }
+}
+
+function buildFallbackMods(
+  implicitMods: string[],
+  enchantMods: string[],
+  fracturedMods: string[],
+  explicitMods: string[],
+  desecratedMods: string[],
+  craftedMods: string[],
+  runeMods: string[],
+): ComparedListingMod[] {
+  const sections: Array<{ section: StatSectionCategory; lines: string[] }> = [
+    { section: 'enchant', lines: enchantMods },
+    { section: 'implicit', lines: implicitMods },
+    { section: 'fractured', lines: fracturedMods },
+    { section: 'explicit', lines: explicitMods },
+    { section: 'desecrated', lines: desecratedMods },
+    { section: 'crafted', lines: craftedMods },
+    { section: 'rune', lines: runeMods },
+  ];
+
+  const rows: ComparedListingMod[] = [];
+  let seq = 0;
+  for (const { section, lines } of sections) {
+    for (const rawText of lines) {
+      rows.push({
+        id: `raw:${section}:${seq++}`,
+        rawText,
+        section,
+        badge: fallbackBadgeForSection(section),
+        listingValue: null,
+        referenceValue: null,
+        delta: null,
+        status: 'extra',
+        formattedDelta: null,
+        metaScore: 0,
+        highValue: false,
+      });
+    }
+  }
+  return rows;
+}
+
 export function ListingInspector({
   group,
   index,
+  currentItem,
+  currentRanking,
+  modComparison,
   staticData,
+  standaloneWindow = false,
   onChangeIndex,
   onCopyPrice,
+  onMouseEnter,
+  onMouseLeave,
   onClose,
 }: ListingInspectorProps) {
   const [copied, setCopied] = useState(false);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
 
   const safeIdx = Math.min(Math.max(0, index), Math.max(0, group.entries.length - 1));
   const entry = group.entries[safeIdx];
@@ -68,19 +159,85 @@ export function ListingInspector({
   const baseTypeLine = details?.typeLine || summary?.typeLine || '';
   const showBase = Boolean((details?.name || summary?.name) && baseTypeLine);
   const ilvl = details?.ilvl ?? summary?.ilvl;
+  const ilvlDelta =
+    currentItem?.itemLevel !== undefined && ilvl !== undefined
+      ? ilvl - currentItem.itemLevel
+      : null;
   const raritySlug = normalizeRaritySlug(details?.rarity);
+
+  const comparison = currentItem
+    ? computeListingComparison(currentItem, listing, currentRanking)
+    : null;
 
   const propsList = details?.properties ?? [];
   const qualityProp = propsList.find((p) => /^quality$/i.test(p.name));
   const parsedQualityFromProp = qualityProp?.value.match(/(\d+)/)?.[1];
   const effectiveQuality =
     details?.quality ?? (parsedQualityFromProp ? Number.parseInt(parsedQualityFromProp, 10) : 0);
-  const hasGearStats = propsList.some((p) =>
-    /^(?:pdps|edps|dps|physical damage|armour|evasion|evasion rating|energy shield|ward)$/i.test(
-      p.name,
-    ),
+
+  const currentCorrupted = Boolean(
+    currentItem && (currentItem.states.corrupted || currentItem.states.doubleCorrupted),
   );
-  const showQualityRow = Boolean(qualityProp) || details?.quality !== undefined || hasGearStats;
+  const listedDoubleCorrupted = Boolean(details?.doubleCorrupted);
+  const listedCorrupted = Boolean(
+    details?.corrupted || details?.doubleCorrupted || summary?.corrupted,
+  );
+  const listedFractured = Boolean(
+    details?.fractured || (details?.fracturedMods.length ?? 0) > 0,
+  );
+  const listedDesecrated = Boolean(
+    details?.desecrated || (details?.desecratedMods.length ?? 0) > 0,
+  );
+  const listedMirrored = Boolean(details?.mirrored || summary?.mirrored);
+  const listedUnidentified = Boolean(details?.unidentified);
+
+  const headerBadges: Array<{
+    key: string;
+    label: string;
+    toneClass: string;
+    title?: string;
+  }> = [];
+
+  if (listedDoubleCorrupted) {
+    headerBadges.push({
+      key: 'corrupted',
+      label: '2× Corrupted',
+      toneClass: 'state-danger',
+    });
+  } else if (listedCorrupted) {
+    headerBadges.push({
+      key: 'corrupted',
+      label: 'Corrupted',
+      toneClass: 'state-danger',
+    });
+  } else if (currentCorrupted) {
+    headerBadges.push({
+      key: 'corrupted',
+      label: 'Non-Corrupted',
+      toneClass: 'state-safe',
+      title: 'Cette offre est Non-Corrupted (craftable), contrairement à votre objet',
+    });
+  }
+
+  if (listedFractured) {
+    headerBadges.push({ key: 'fractured', label: 'Fractured', toneClass: 'state-fractured' });
+  }
+  if (listedDesecrated) {
+    headerBadges.push({ key: 'desecrated', label: 'Desecrated', toneClass: 'state-desecrated' });
+  }
+  if (listedMirrored) {
+    headerBadges.push({ key: 'mirrored', label: 'Mirrored', toneClass: 'state-warn' });
+  }
+  if (listedUnidentified) {
+    headerBadges.push({ key: 'unidentified', label: 'Unidentified', toneClass: 'state-warn' });
+  }
+  if (effectiveQuality > 0) {
+    headerBadges.push({
+      key: 'quality',
+      label: `Q+${effectiveQuality}%`,
+      toneClass: 'state-quality',
+    });
+  }
 
   const enchantMods = details?.enchantMods ?? [];
   const implicitMods =
@@ -96,227 +253,318 @@ export function ListingInspector({
   const craftedMods = details?.craftedMods ?? [];
   const runeMods = details?.runeMods ?? [];
 
+  const matchedMods = modComparison?.matchedMods ?? [];
+  const extraMods = modComparison
+    ? modComparison.extraMods
+    : buildFallbackMods(
+        implicitMods,
+        enchantMods,
+        fracturedMods,
+        explicitMods,
+        desecratedMods,
+        craftedMods,
+        runeMods,
+      );
+  const missingKeyMods = modComparison?.missingKeyMods ?? [];
+  const hasAnyModRows = matchedMods.length > 0 || extraMods.length > 0;
+  const showSeparator = matchedMods.length > 0 && extraMods.length > 0;
+
+  // Merge open-slot diff into compact stats strip if relevant
+  const openSlotDiff = comparison?.stateDiffs.find((s) => s.key === 'open_slots');
+  const statChips: ComparisonStatDiff[] = [...(comparison?.statDiffs ?? [])];
+
   const handleCopy = () => {
-    onCopyPrice(group.copyNote);
+    onCopyPrice(group.boNote);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1100);
   };
 
-  const hasUpperMods = enchantMods.length > 0 || implicitMods.length > 0;
-  const hasLowerMods =
-    fracturedMods.length > 0 ||
-    explicitMods.length > 0 ||
-    desecratedMods.length > 0 ||
-    craftedMods.length > 0 ||
-    runeMods.length > 0;
-  const hasMods = hasUpperMods || hasLowerMods;
+  const handleWheel = (e: WheelEvent<HTMLElement>) => {
+    if (group.entries.length <= 1 || Math.abs(e.deltaY) < 1) {
+      return;
+    }
+    const bodyEl = bodyRef.current;
+    const targetNode = e.target as Node | null;
+    if (
+      !e.shiftKey &&
+      bodyEl &&
+      targetNode &&
+      bodyEl.contains(targetNode) &&
+      bodyEl.scrollHeight > bodyEl.clientHeight + 2
+    ) {
+      const atTop = bodyEl.scrollTop <= 1;
+      const atBottom = bodyEl.scrollTop + bodyEl.clientHeight >= bodyEl.scrollHeight - 1;
+      if ((e.deltaY < 0 && !atTop) || (e.deltaY > 0 && !atBottom)) {
+        return;
+      }
+    }
+    e.preventDefault();
+    if (e.deltaY > 0 && safeIdx < group.entries.length - 1) {
+      onChangeIndex(safeIdx + 1);
+    } else if (e.deltaY < 0 && safeIdx > 0) {
+      onChangeIndex(safeIdx - 1);
+    }
+  };
+
+  const hasExaltedEq =
+    group.priceInExalted !== null &&
+    group.currency !== 'exalted' &&
+    group.currency !== 'ex';
 
   return (
-    <aside className="drawer-backdrop" onClick={onClose}>
+    <aside
+      className={`inspector-popover-wrap ${standaloneWindow ? 'inspector-standalone-wrap' : ''}`}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
+      onWheel={handleWheel}
+      aria-label="Aperçu comparatif de l'offre"
+    >
       <div
-        className={`inspector-panel poe-tooltip-frame poe-frame-${raritySlug}`}
+        className={`inspector-panel inspector-popover-panel overlay-card poe-frame-${raritySlug}`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="inspector-header">
-          <div className="inspector-price-bar">
-            <CurrencyIcon currency={group.currency} staticData={staticData} size={18} />
-            <span className="inspector-price mono">{group.displayPrice}</span>
-            {group.priceInExalted !== null &&
-              group.currency !== 'exalted' &&
-              group.currency !== 'ex' && (
-                <span className="group-eq mono">
-                  ({formatCurrencyAmount(group.priceInExalted, 'exalted')})
-                </span>
-              )}
-            <button
-              type="button"
-              className={`action-pill ${copied ? 'action-pill-ok' : ''}`}
-              onClick={handleCopy}
-              title={`Copier "${group.copyNote}"`}
-            >
-              {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-              <span>{copied ? 'Copié' : '~price'}</span>
-            </button>
-          </div>
-
-          <div className="inspector-nav">
-            {group.entries.length > 1 && (
-              <div className="pager-controls">
-                <button
-                  type="button"
-                  className="icon-btn"
-                  disabled={safeIdx <= 0}
-                  onClick={() => onChangeIndex(safeIdx - 1)}
-                  title="Objet précédent"
-                  aria-label="Précédent"
-                >
-                  <ChevronLeftIcon size={15} />
-                </button>
-                <span className="pager-count mono">
-                  {safeIdx + 1}/{group.entries.length}
-                </span>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  disabled={safeIdx >= group.entries.length - 1}
-                  onClick={() => onChangeIndex(safeIdx + 1)}
-                  title="Objet suivant"
-                  aria-label="Suivant"
-                >
-                  <ChevronRightIcon size={15} />
-                </button>
-              </div>
-            )}
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={onClose}
-              title="Fermer l'inspection"
-              aria-label="Fermer l'inspection"
-            >
-              <CloseIcon size={15} />
-            </button>
-          </div>
-        </div>
-
-        <div className={`inspector-cartouche poe-cartouche poe-cartouche-${raritySlug}`}>
-          <div className={`inspector-item-name ${detailsRarityClass(details?.rarity)}`}>
-            {itemTitle}
-          </div>
-          {showBase && <div className={`inspector-item-base ${detailsRarityClass(details?.rarity)}`}>{baseTypeLine}</div>}
-        </div>
-
-        <div className="inspector-body">
-          {(propsList.length > 0 || showQualityRow || ilvl !== undefined) && (
-            <div className="inspector-props-block">
-              {!qualityProp && showQualityRow && (
-                <div
-                  className={`poe-prop-line ${effectiveQuality === 0 ? 'poe-prop-muted' : ''}`}
-                >
-                  <span className="poe-prop-label">Quality: </span>
-                  <span
-                    className={`mono ${
-                      effectiveQuality > 0 ? 'poe-prop-val-aug' : 'poe-prop-val-muted'
-                    }`}
-                  >
-                    {effectiveQuality > 0 ? `+${effectiveQuality}%` : '0%'}
-                  </span>
-                </div>
-              )}
-              {propsList.map((prop, i) => {
-                const isPdps = /^pdps$/i.test(prop.name);
-                const propLabel = isPdps && effectiveQuality < 20 ? 'pDPS (Q20)' : prop.name;
-                return (
-                  <div
-                    key={`${prop.name}-${i}`}
-                    className="poe-prop-line"
-                    title={
-                      isPdps && effectiveQuality < 20
-                        ? `pDPS normalisé à 20% qualité (qualité actuelle de l'objet : ${effectiveQuality}%)`
-                        : undefined
-                    }
-                  >
-                    <span className="poe-prop-label">{propLabel}</span>
-                    {prop.value && (
+        <header className={`inspector-header overlay-header poe-cartouche poe-cartouche-${raritySlug}`}>
+          <div className="header-identity">
+            <div className="header-title-row">
+              <h1
+                className={`item-title ${detailsRarityClass(details?.rarity)}`}
+                title={showBase ? `${itemTitle} — ${baseTypeLine}` : itemTitle}
+              >
+                {itemTitle}
+              </h1>
+            </div>
+            {(showBase || ilvl !== undefined || headerBadges.length > 0) && (
+              <div className="header-sub-row">
+                {(showBase || ilvl !== undefined) && (
+                  <span className="item-subtitle-text">
+                    {showBase ? baseTypeLine : ''}
+                    {showBase && ilvl !== undefined ? ' · ' : ''}
+                    {ilvl !== undefined && (
                       <>
-                        <span className="poe-prop-label">: </span>
-                        <span
-                          className={`mono ${prop.augmented ? 'poe-prop-val-aug' : 'poe-prop-val'}`}
-                        >
-                          {prop.value}
-                        </span>
+                        iLvl {ilvl}
+                        {ilvlDelta !== null && ilvlDelta !== 0 && (
+                          <span
+                            className={`sub-delta mono ${ilvlDelta > 0 ? 'diff-pos' : 'diff-neg'}`}
+                            title={`Item Level ${ilvl} vs ${currentItem?.itemLevel} sur votre objet`}
+                          >
+                            {' '}
+                            ({ilvlDelta > 0 ? `+${ilvlDelta}` : ilvlDelta})
+                          </span>
+                        )}
                       </>
                     )}
-                  </div>
-                );
-              })}
-              {ilvl !== undefined &&
-                !propsList.some((p) => /^item level$/i.test(p.name)) && (
-                  <div className="poe-prop-line">
-                    <span className="poe-prop-label">Item Level: </span>
-                    <span className="poe-prop-val mono">{ilvl}</span>
+                  </span>
+                )}
+                {headerBadges.map((b) => (
+                  <span key={b.key} className={`state-badge ${b.toneClass}`} title={b.title}>
+                    {b.label}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="header-actions">
+            <button
+              type="button"
+              className="icon-btn icon-btn-close inspector-close-btn"
+              onClick={onClose}
+              title="Fermer l'aperçu (Échap)"
+              aria-label="Fermer l'aperçu"
+            >
+              <CloseIcon size={14} />
+            </button>
+          </div>
+        </header>
+
+        <div className="inspector-body" ref={bodyRef}>
+          <div className="inspector-body-content">
+            <section className="estimate-banner inspector-price-banner">
+              <div className="inspector-price-row">
+                <div className="inspector-price-bar">
+                  <CurrencyIcon currency={group.currency} staticData={staticData} size={20} />
+                  <span className="price-primary inspector-price mono">{group.displayPrice}</span>
+                  {hasExaltedEq && (
+                    <span className="price-unit-hint mono">
+                      · {formatCurrencyAmount(group.priceInExalted!, 'exalted')}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className={`action-pill inspector-copy-pill ${copied ? 'action-pill-ok' : ''}`}
+                    onClick={handleCopy}
+                    title={`Copier "${group.boNote}" (tag de prix coffre, distinct du whisper)`}
+                  >
+                    {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+                    <span>{copied ? '✓' : '~b/o'}</span>
+                  </button>
+                </div>
+
+                {group.entries.length > 1 && (
+                  <div
+                    className="pager-controls"
+                    title="Naviguer entre les offres du palier (flèches ou molette)"
+                  >
+                    <button
+                      type="button"
+                      className="icon-btn inspector-pager-btn"
+                      disabled={safeIdx <= 0}
+                      onClick={() => onChangeIndex(safeIdx - 1)}
+                      title="Offre plus récente"
+                      aria-label="Précédent"
+                    >
+                      <ChevronLeftIcon size={13} />
+                    </button>
+                    <span className="pager-count mono">
+                      {safeIdx + 1}/{group.entries.length}
+                    </span>
+                    <button
+                      type="button"
+                      className="icon-btn inspector-pager-btn"
+                      disabled={safeIdx >= group.entries.length - 1}
+                      onClick={() => onChangeIndex(safeIdx + 1)}
+                      title="Offre plus ancienne"
+                      aria-label="Suivant"
+                    >
+                      <ChevronRightIcon size={13} />
+                    </button>
                   </div>
                 )}
-            </div>
-          )}
+              </div>
+            </section>
 
-          {hasMods ? (
-            <div className="inspector-mods-tooltip">
-              {hasUpperMods && (
+            <section className="item-filter-card inspector-mirror-card">
+              {(statChips.length > 0 || openSlotDiff) && (
                 <>
-                  <div className="poe-divider" />
-                  <div className="inspector-mod-group">
-                    {enchantMods.map((m, i) => (
-                      <div key={`en-${i}`} className="insp-mod insp-mod-enchant">
-                        {m}
+                  <div className="props-strip inspector-stats-grid">
+                    {statChips.map((d) => {
+                      const showStatDelta =
+                        d.tone !== 'eq' &&
+                        d.deltaDisplay !== '=' &&
+                        d.deltaDisplay !== '0' &&
+                        d.deltaDisplay !== '+0' &&
+                        d.deltaDisplay !== '0%' &&
+                        d.deltaDisplay !== '0.00' &&
+                        d.deltaDisplay !== '0.00%';
+                      return (
+                        <div key={d.key} className="prop-chip prop-chip-idle inspector-stat-chip">
+                          <span className="prop-chip-name">{d.label}</span>
+                          <span className="prop-chip-val mono">{d.listedDisplay}</span>
+                          {showStatDelta && (
+                            <span className={`prop-diff mono diff-${d.tone}`}>
+                              ({d.deltaDisplay})
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {openSlotDiff && (
+                      <div
+                        className="prop-chip prop-chip-idle inspector-stat-chip"
+                        title={openSlotDiff.tooltip}
+                      >
+                        <span className={`prop-diff mono diff-${openSlotDiff.tone}`}>
+                          {openSlotDiff.text}
+                        </span>
                       </div>
-                    ))}
-                    {implicitMods.map((m, i) => (
-                      <div key={`im-${i}`} className="insp-mod insp-mod-implicit">
-                        {m}
-                      </div>
-                    ))}
+                    )}
                   </div>
+                  <div className="poe-divider" />
                 </>
               )}
 
-              {hasLowerMods && (
-                <>
-                  <div className="poe-divider" />
-                  <div className="inspector-mod-group">
-                    {fracturedMods.map((m, i) => (
-                      <div key={`fr-${i}`} className="insp-mod insp-mod-fractured">
-                        {m}
+              <div className="mods-list inspector-mods-list">
+                {!hasAnyModRows ? (
+                  <div className="inspector-no-mods">Aucun détail d'affixe retourné par Trade2.</div>
+                ) : (
+                  <>
+                    {matchedMods.map((mod) => (
+                      <div
+                        key={mod.id}
+                        className={`mod-row mod-row-compared ${sectionRowClass(mod.section)}`}
+                      >
+                        <div className="mod-row-main">
+                          {mod.badge ? (
+                            <span
+                              className={`mod-badge mod-badge-${mod.badge.variant}`}
+                              title={mod.tierLabel ?? mod.section}
+                            >
+                              {mod.badge.text}
+                            </span>
+                          ) : (
+                            <span className="mod-bullet-dot" aria-hidden="true" />
+                          )}
+                          <span className="mod-row-text" title={mod.rawText}>
+                            {mod.rawText}
+                          </span>
+                        </div>
+                        <span
+                          className={`mod-diff-pill mod-diff-${mod.status} mono`}
+                          title={
+                            mod.referenceValue !== null && mod.listingValue !== null
+                              ? `Concurrent : ${mod.listingValue} · Votre objet : ${mod.referenceValue}`
+                              : undefined
+                          }
+                        >
+                          {mod.formattedDelta ?? '='}
+                        </span>
                       </div>
                     ))}
-                    {explicitMods.map((m, i) => (
-                      <div key={`ex-${i}`} className="insp-mod insp-mod-explicit">
-                        {m}
-                      </div>
-                    ))}
-                    {desecratedMods.map((m, i) => (
-                      <div key={`de-${i}`} className="insp-mod insp-mod-desecrated">
-                        {m}
-                      </div>
-                    ))}
-                    {craftedMods.map((m, i) => (
-                      <div key={`cr-${i}`} className="insp-mod insp-mod-crafted">
-                        {m}
-                      </div>
-                    ))}
-                    {runeMods.map((m, i) => (
-                      <div key={`ru-${i}`} className="insp-mod insp-mod-rune">
-                        {m}
-                      </div>
-                    ))}
-                  </div>
-                </>
-              )}
-            </div>
-          ) : (
-            <div className="inspector-no-mods">Aucun détail d'affixe retourné par Trade2.</div>
-          )}
 
-          {(details?.corrupted ?? summary?.corrupted) ||
-          details?.fractured ||
-          details?.unidentified ? (
-            <div className="inspector-states-line">
-              {(details?.corrupted ?? summary?.corrupted) && (
-                <span className="poe-corrupted-text">Corrupted</span>
-              )}
-              {details?.fractured && <span className="poe-fractured-text">Fractured Item</span>}
-              {details?.unidentified && <span className="poe-corrupted-text">Unidentified</span>}
-            </div>
-          ) : null}
+                    {showSeparator && (
+                      <div className="inspector-mods-separator">
+                        <span>Autres mods du concurrent</span>
+                      </div>
+                    )}
 
-          <div className="poe-divider" />
-          <div className="inspector-meta-footer">
-            <span className="mono">Âge : {formatAgeShort(ageHours)}</span>
-            <span className="inspector-seller" title={listing.accountName}>
-              Vendeur : <strong>{listing.accountName}</strong> ({listing.onlineStatus})
-            </span>
+                    {extraMods.map((mod) => (
+                      <div
+                        key={mod.id}
+                        className={`mod-row mod-row-extra ${sectionRowClass(mod.section)} ${
+                          mod.highValue ? 'mod-row-extra-high' : ''
+                        }`}
+                      >
+                        <div className="mod-row-main">
+                          {mod.badge ? (
+                            <span
+                              className={`mod-badge mod-badge-${mod.badge.variant}`}
+                              title={mod.tierLabel ?? mod.section}
+                            >
+                              {mod.badge.text}
+                            </span>
+                          ) : (
+                            <span className="mod-bullet-dot" aria-hidden="true" />
+                          )}
+                          <span className="mod-row-text" title={mod.rawText}>
+                            {mod.rawText}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+
+                    {missingKeyMods.length > 0 && (
+                      <div
+                        className="inspector-missing-line"
+                        title={missingKeyMods.map((m) => m.rawText).join(' · ')}
+                      >
+                        Manque : {missingKeyMods.map((m) => m.shortLabel).join(' · ')}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </section>
           </div>
         </div>
+
+        <footer className="inspector-meta-footer">
+          <span className="mono" title="Âge exact de cette offre">
+            Âge : {formatAgeExact(ageHours)}
+          </span>
+          <span className="inspector-seller" title={listing.accountName}>
+            Vendeur : <strong>{listing.accountName}</strong> ({listing.onlineStatus})
+          </span>
+        </footer>
       </div>
     </aside>
   );

@@ -1,5 +1,6 @@
 import {
   computeAffixBalance,
+  type AffixBalanceSummary,
   type ItemRankingResult,
   type ParsedItem,
   type TradeRarityOption,
@@ -18,6 +19,8 @@ import { WellOfSoulsPanel } from './WellOfSoulsPanel.js';
 interface ItemFilterCardProps {
   item: ParsedItem;
   ranking?: ItemRankingResult;
+  affixBalance?: AffixBalanceSummary | null | undefined;
+  showDetailedAffixBar?: boolean | undefined;
   rows: FilterRow[];
   activeSelection: SelectionPresetKind | null;
   activeTolerance: TolerancePresetKind | null;
@@ -63,6 +66,8 @@ const TOLERANCE_PRESETS: Array<{ id: TolerancePresetKind; label: string; title: 
 export function ItemFilterCard({
   item,
   ranking,
+  affixBalance: affixBalanceProp,
+  showDetailedAffixBar = false,
   rows,
   activeSelection,
   activeTolerance,
@@ -94,7 +99,16 @@ export function ItemFilterCard({
   const hasInteractiveControls = !item.isUnique && rows.some((r) => r.selectable);
   const hasModOrAffixSection =
     pseudoRows.length > 0 || modRows.length > 0 || affixRows.length > 0;
-  const affixBalance = ranking ? computeAffixBalance(item, ranking.rankedMods) : null;
+  const affixBalance =
+    affixBalanceProp !== undefined
+      ? affixBalanceProp
+      : ranking
+        ? computeAffixBalance(item, ranking.rankedMods)
+        : null;
+  const isWellPanelActive = Boolean(wellOfSouls && (wellOfSouls.detected || wellOfSouls.scanning));
+  const displayDetailedAffixBar = Boolean(
+    affixBalance && (showDetailedAffixBar || isWellPanelActive),
+  );
 
   if (propRows.length === 0 && !hasModOrAffixSection) {
     return null;
@@ -114,13 +128,12 @@ export function ItemFilterCard({
                     className={`prop-chip prop-chip-rarity ${
                       rarityVal !== 'any' ? 'prop-chip-rarity-filtered' : 'prop-chip-idle'
                     }`}
-                    title={row.scoreTooltip ?? 'Rareté filtrée sur Trade2'}
+                    title={row.scoreTooltip ?? 'Filtre de rareté'}
                   >
-                    <span className="prop-chip-name">{row.label}:</span>
                     <select
                       className="prop-rarity-select"
                       value={rarityVal}
-                      aria-label="Rareté Trade2"
+                      aria-label="Filtre de rareté"
                       onChange={(e) => onChangeRarity(e.target.value as TradeRarityOption)}
                     >
                       {RARITY_OPTIONS.map((opt) => (
@@ -176,7 +189,9 @@ export function ItemFilterCard({
                           <input
                             type="text"
                             inputMode="decimal"
-                            className="bound-input bound-input-max"
+                            className={`bound-input bound-input-max ${
+                              row.max.trim() === '' ? 'bound-input-max-empty' : ''
+                            }`}
                             value={row.max}
                             placeholder="max"
                             aria-label={`${row.label} max`}
@@ -200,7 +215,7 @@ export function ItemFilterCard({
 
       {hasModOrAffixSection && (
         <>
-          {affixBalance && (
+          {displayDetailedAffixBar && affixBalance && (
             <>
               <div className="affix-balance-bar" title={affixBalance.craftTooltip}>
                 <div className="affix-balance-sides">

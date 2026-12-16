@@ -13,6 +13,9 @@ import {
   applyTolerancePreset,
   buildFilterOverrides,
   buildInitialFilterRows,
+  classifyFreshness,
+  findMedianGroupKey,
+  formatAgeExact,
   getIncludedParentLabelsMap,
   groupMarketListings,
   toggleFilterRow,
@@ -107,6 +110,9 @@ Adds 5(4-6) to 9(8-10) Fire Damage to Attacks`;
     expect(enabledRows.filter((r) => r.group === 'mod')).toHaveLength(1);
 
     // Raw P8/P7 mod rows are unchecked and highlighted with → Dégâts Phys. / → Dégâts Élem.
+    const fracRow = rows.find((r) => r.group === 'mod' && r.section === 'fractured')!;
+    expect(fracRow.badge).toEqual({ text: 'Frac P4', variant: 'fractured' });
+
     const p8Row = rows.find((r) => r.group === 'mod' && r.id === 'explicit.stat_3032590688')!;
     const p7Row = rows.find((r) => r.group === 'mod' && r.id === 'explicit.stat_1573130764')!;
     expect(p8Row.enabled).toBe(false);
@@ -250,5 +256,77 @@ Desecrated Prefix`;
     expect(desRow?.unrevealed).toBe(true);
     expect(desRow?.selectable).toBe(false);
     expect(desRow?.badge).toEqual({ text: 'Des P', variant: 'desecrated' });
+  });
+
+  it('detects single-seller clusters, stale underpriced anomalies, freshness tiers, median group, and sorts tier entries newest-first', () => {
+    const mk = (
+      id: string,
+      amount: number,
+      currency: string,
+      accountName: string,
+      ageHours: number,
+    ): TradeListing => ({
+      id,
+      indexed: new Date(NOW_MS - ageHours * 3_600_000).toISOString(),
+      indexedMs: NOW_MS - ageHours * 3_600_000,
+      accountName,
+      onlineStatus: 'securable',
+      price: { type: '~b/o', amount, currency },
+    });
+
+    const listings = [
+      // 1 isolated underpriced offer: 3 ex (< 40% of 20 ex) and 3h old (>= 2h)
+      mk('underpriced', 3, 'exalted', 'baiter#1', 3),
+      // 2 offers at 10 ex from the SAME seller (older listed first, newer second)
+      mk('cluster-old', 10, 'exalted', 'Fixer#99', 5),
+      mk('cluster-new', 10, 'exalted', 'Fixer#99', 0.25),
+      // 2 offers at 20 ex from different sellers (median tier)
+      mk('med-1', 20, 'exalted', 'SellerA#1', 2),
+      mk('med-2', 20, 'exalted', 'SellerB#2', 26),
+    ];
+
+    const est = estimatePrice(listings, RATES, {
+      status: 'securable',
+      totalHits: 5,
+      ladderStep: 1,
+      nowMs: NOW_MS,
+    });
+
+    const groups = groupMarketListings(
+      listings,
+      est.evaluatedListings,
+      RATES,
+      [],
+      NOW_MS,
+      20,
+    );
+
+    const gUnder = groups.find((g) => g.amount === 3)!;
+    const gCluster = groups.find((g) => g.amount === 10)!;
+    const gMedian = groups.find((g) => g.amount === 20)!;
+
+    expect(gUnder.isUnderpricedAnomaly).toBe(true);
+    expect(gUnder.isSingleSellerCluster).toBe(false);
+    expect(gUnder.boNote).toBe('~b/o 3 exalted');
+    expect(gUnder.freshness).toBe('recent'); // 3h -> 30m-6h gold
+
+    expect(gCluster.isSingleSellerCluster).toBe(true);
+    expect(gCluster.uniqueSellers).toBe(1);
+    expect(gCluster.freshness).toBe('fresh'); // minAge 0.25h (< 30m) -> green
+    // Entries sorted newest -> oldest
+    expect(gCluster.entries.map((e) => e.listing.id)).toEqual(['cluster-new', 'cluster-old']);
+
+    expect(gMedian.isSingleSellerCluster).toBe(false);
+    expect(gMedian.uniqueSellers).toBe(2);
+    expect(findMedianGroupKey(groups, 20)).toBe(gMedian.key);
+
+    expect(classifyFreshness(0.2)).toBe('fresh');
+    expect(classifyFreshness(2)).toBe('recent');
+    expect(classifyFreshness(12)).toBe('aging');
+    expect(classifyFreshness(25)).toBe('stale');
+
+    expect(formatAgeExact(0.25)).toBe('15 min');
+    expect(formatAgeExact(2.25)).toBe('2h 15m');
+    expect(formatAgeExact(27)).toBe('1j 3h');
   });
 });

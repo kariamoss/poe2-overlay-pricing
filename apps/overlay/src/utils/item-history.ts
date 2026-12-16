@@ -30,6 +30,15 @@ export interface WellOfSoulsUiState {
   diagnosticTooltip?: string;
 }
 
+export interface RitualUiState {
+  scanning: boolean;
+  detected: boolean;
+  tributeCost?: number;
+  deferCost?: number;
+  availableTribute?: number;
+  source?: 'clipboard' | 'ocr' | 'manual';
+}
+
 export interface ItemHistoryEntry {
   rawText: string;
   fingerprint?: string;
@@ -44,6 +53,7 @@ export interface ItemHistoryEntry {
   isDirty: boolean;
   errorBanner: { title: string; detail: string } | null;
   wellOfSouls?: WellOfSoulsUiState | null;
+  ritual?: RitualUiState | null;
 }
 
 /**

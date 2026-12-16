@@ -1,4 +1,4 @@
-import type { ItemRarity, ParsedItem } from '@poe2-pricecheck/core';
+import type { AffixBalanceSummary, ItemRarity, ParsedItem } from '@poe2-pricecheck/core';
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -10,6 +10,8 @@ import {
 
 interface HeaderBarProps {
   item: ParsedItem | undefined;
+  affixBalance?: AffixBalanceSummary | null | undefined;
+  showDetailedAffixBar?: boolean | undefined;
   isPinned: boolean;
   settingsOpen: boolean;
   recombinatorOpen: boolean;
@@ -76,6 +78,8 @@ function getActiveStateBadges(item: ParsedItem): StateBadge[] {
 
 export function HeaderBar({
   item,
+  affixBalance,
+  showDetailedAffixBar,
   isPinned,
   settingsOpen,
   recombinatorOpen,
@@ -108,6 +112,10 @@ export function HeaderBar({
   }
 
   const badges = item ? getActiveStateBadges(item) : [];
+  const showAffixPill = Boolean(affixBalance && !showDetailedAffixBar);
+  const affixPillTooltip = affixBalance
+    ? `Préfixes ${affixBalance.prefixes.totalScore.toFixed(1)} (${affixBalance.prefixes.used}/${affixBalance.prefixes.max}) · Suffixes ${affixBalance.suffixes.totalScore.toFixed(1)} (${affixBalance.suffixes.used}/${affixBalance.suffixes.max}) — ${affixBalance.craftNote}`
+    : undefined;
 
   return (
     <header
@@ -124,11 +132,21 @@ export function HeaderBar({
             {primaryTitle}
           </h1>
         </div>
-        {(subtitleParts.length > 0 || badges.length > 0) && (
+        {(subtitleParts.length > 0 || badges.length > 0 || showAffixPill) && (
           <div className="header-sub-row" data-tauri-drag-region>
             {subtitleParts.length > 0 && (
               <span className="item-subtitle-text" data-tauri-drag-region>
                 {subtitleParts.join(' · ')}
+              </span>
+            )}
+            {showAffixPill && affixBalance && (
+              <span
+                className={`affix-balance-pill mono ${
+                  affixBalance.dominant !== 'balanced' ? 'affix-balance-pill-dom' : ''
+                }`}
+                title={affixPillTooltip}
+              >
+                {affixBalance.prefixes.used}P/{affixBalance.suffixes.used}S
               </span>
             )}
             {badges.map((b) => (

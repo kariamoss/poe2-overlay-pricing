@@ -40,6 +40,10 @@ export interface UserSettings {
   remoteMetaWeightsUrl?: string;
   /** Whether to auto-estimate Well of Souls choices with a good meta weight (>= 2.0) */
   autoEstimateWellChoice1: boolean;
+  /** Whether the Ritual Atlas passive Patient Devotion (-50% Deferral cost) is active */
+  ritualPatientDevotion: boolean;
+  /** Whether to show the full-width Prefix/Suffix balance bar above mods (off by default) */
+  showDetailedAffixBar: boolean;
   /** Whether the user has completed or bypassed the initial onboarding check */
   hasCompletedOnboarding: boolean;
 }
@@ -53,6 +57,8 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   fontStyle: 'poe2',
   remoteMetaWeightsUrl: DEFAULT_REMOTE_META_WEIGHTS_URL,
   autoEstimateWellChoice1: true,
+  ritualPatientDevotion: false,
+  showDetailedAffixBar: false,
   hasCompletedOnboarding: false,
 };
 
@@ -192,6 +198,16 @@ export function sanitizeUserSettings(raw: unknown): UserSettings {
       ? obj['autoEstimateWellChoice1']
       : DEFAULT_USER_SETTINGS.autoEstimateWellChoice1;
 
+  const ritualPatientDevotion =
+    typeof obj['ritualPatientDevotion'] === 'boolean'
+      ? obj['ritualPatientDevotion']
+      : DEFAULT_USER_SETTINGS.ritualPatientDevotion;
+
+  const showDetailedAffixBar =
+    typeof obj['showDetailedAffixBar'] === 'boolean'
+      ? obj['showDetailedAffixBar']
+      : DEFAULT_USER_SETTINGS.showDetailedAffixBar;
+
   const hasCompletedOnboarding =
     typeof obj['hasCompletedOnboarding'] === 'boolean'
       ? obj['hasCompletedOnboarding']
@@ -205,6 +221,8 @@ export function sanitizeUserSettings(raw: unknown): UserSettings {
     uiScale,
     fontStyle,
     autoEstimateWellChoice1,
+    ritualPatientDevotion,
+    showDetailedAffixBar,
     hasCompletedOnboarding,
   };
 

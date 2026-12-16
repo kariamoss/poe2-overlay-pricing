@@ -75,6 +75,10 @@ export interface RateLimitSnapshot {
   maxUtilization: number;
   cooldownMs: number;
   tiers?: ReturnType<TradeClient['getRateLimitStatus']>['tiers'];
+  /** Timestamp (ms) when cooldownMs was sampled */
+  capturedAtMs?: number;
+  /** Timestamp (ms) of the latest active Trade2 HTTP hit / response */
+  lastHttpAtMs?: number;
 }
 
 export interface ReadyEngineSnapshot {
@@ -272,6 +276,10 @@ export class OverlayPricecheckService {
     return this.settings.customMetaWeights ?? this.remoteMetaWeights ?? BUNDLED_META_WEIGHTS;
   }
 
+  getStatMatcher(): StatMatcher | null {
+    return this.statMatcher;
+  }
+
   subscribeMetaWeightsChange(listener: (weights: MetaWeights) => void): () => void {
     this.metaWeightsListeners.add(listener);
     return () => {
@@ -287,7 +295,25 @@ export class OverlayPricecheckService {
   }
 
   getRateLimitSnapshot(): RateLimitSnapshot {
-    return this.tradeClient.getRateLimitStatus();
+    const status = this.tradeClient.getRateLimitStatus();
+    const nowMs = Date.now();
+    let lastHttpAtMs: number | undefined;
+    const exported = this.rateLimiter.exportState();
+    for (const policyState of Object.values(exported.policies)) {
+      for (const tiers of Object.values(policyState.rules)) {
+        for (const tier of tiers) {
+          const latest = tier.hitTimestamps[tier.hitTimestamps.length - 1];
+          if (latest !== undefined && (lastHttpAtMs === undefined || latest > lastHttpAtMs)) {
+            lastHttpAtMs = latest;
+          }
+        }
+      }
+    }
+    return {
+      ...status,
+      capturedAtMs: nowMs,
+      ...(lastHttpAtMs !== undefined ? { lastHttpAtMs } : {}),
+    };
   }
 
   private async loadRemoteMetaWeightsCacheAndMaybeSync(forceBackground = false): Promise<void> {

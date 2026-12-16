@@ -165,3 +165,22 @@ export function WellOrbIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function RitualAltarIcon(props: IconProps) {
+  return (
+    <svg {...baseProps(props.size ?? 13, props)}>
+      <path d="M12 3c2 2.8 4 4.8 4 7.3a4 4 0 1 1-8 0c0-2.5 2-4.5 4-7.3Z" />
+      <path d="M6 19h12" />
+      <path d="M8.5 15.5h7" />
+    </svg>
+  );
+}
+
+export function EditPencilIcon(props: IconProps) {
+  return (
+    <svg {...baseProps(props.size ?? 11, props)}>
+      <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+      <path d="m15 5 4 4" />
+    </svg>
+  );
+}

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { TradeStaticCategory } from '@poe2-pricecheck/core';
 import type { RateLimitSnapshot, ReadyEngineSnapshot } from '../services/pricecheck-service.js';
 import type { ReleaseCheckResult } from '../services/update-checker.js';
+import { buildRateLimitPresentation } from '../utils/rate-limit-display.js';
 import { CurrencyConverterPopover } from './CurrencyConverterPopover.js';
 import { CurrencyIcon } from './CurrencyIcon.js';
 import { RefreshIcon } from './Icons.js';
@@ -24,12 +25,6 @@ interface FooterBarProps {
   onSync: () => void;
 }
 
-function gaugeLevel(util: number, cooldownSecs: number): 'ok' | 'warn' | 'crit' {
-  if (cooldownSecs > 0 || util >= 0.75) return 'crit';
-  if (util >= 0.45) return 'warn';
-  return 'ok';
-}
-
 export function FooterBar({
   cacheState,
   staticData,
@@ -42,59 +37,42 @@ export function FooterBar({
   onOpenReleaseUrl,
   onSync,
 }: FooterBarProps) {
-  const [remainingCooldownSecs, setRemainingCooldownSecs] = useState(() =>
-    rateLimit.cooldownMs > 0 ? Math.ceil(rateLimit.cooldownMs / 1000) : 0,
-  );
+  const [snapshotReceivedAtMs, setSnapshotReceivedAtMs] = useState<number>(() => Date.now());
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
-    if (rateLimit.cooldownMs <= 0) {
-      setRemainingCooldownSecs(0);
+    const now = Date.now();
+    setSnapshotReceivedAtMs(now);
+    setNowMs(now);
+  }, [rateLimit]);
+
+  const presentation = buildRateLimitPresentation(rateLimit, nowMs, snapshotReceivedAtMs);
+
+  useEffect(() => {
+    if (!presentation.hasActiveCounters) {
       return;
     }
-
-    const expiresAt = Date.now() + rateLimit.cooldownMs;
-    const tick = () => {
-      const rem = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
-      setRemainingCooldownSecs(rem);
-    };
-    tick();
-    const timer = window.setInterval(tick, 500);
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 500);
     return () => window.clearInterval(timer);
-  }, [rateLimit.cooldownMs]);
-
-  const pct = Math.min(100, Math.max(0, Math.round(rateLimit.maxUtilization * 100)));
-  const searchPct = Math.round(rateLimit.searchUtilization * 100);
-  const fetchPct = Math.round(rateLimit.fetchUtilization * 100);
-  const level = gaugeLevel(rateLimit.maxUtilization, remainingCooldownSecs);
-
-  const tierTooltipLines: string[] = [];
-  if (rateLimit.tiers && rateLimit.tiers.length > 0) {
-    const byPolicy = new Map<string, string[]>();
-    for (const t of rateLimit.tiers) {
-      const label = t.policy.includes('fetch')
-        ? 'Fetch'
-        : t.policy.includes('search')
-          ? 'Search'
-          : t.policy;
-      const list = byPolicy.get(label) ?? [];
-      list.push(`${t.rule.toLowerCase()} ${t.hits}/${t.maxHits} (${t.periodSeconds}s)`);
-      byPolicy.set(label, list);
-    }
-    for (const [label, entries] of byPolicy.entries()) {
-      tierTooltipLines.push(`${label} : ${entries.join(' · ')}`);
-    }
-  }
-  const gaugeTooltip =
-    tierTooltipLines.length > 0
-      ? `Quota Trade2 (pire palier : ${pct}%)\n${tierTooltipLines.join('\n')}${
-          remainingCooldownSecs > 0 ? `\nCooldown : ${remainingCooldownSecs}s` : ''
-        }`
-      : `Quota Trade2 (max fenêtres) — Search : ${searchPct}% · Fetch : ${fetchPct}%${
-          remainingCooldownSecs > 0 ? ` · Cooldown : ${remainingCooldownSecs}s` : ''
-        }`;
+  }, [presentation.hasActiveCounters]);
 
   const resolvedStatic =
     staticData ?? (cacheState.status === 'ready' ? cacheState.snapshot.staticData : undefined);
+
+  const syncButton = (
+    <button
+      type="button"
+      className={`icon-btn footer-sync-btn ${cacheState.status === 'loading' ? 'is-spinning' : ''}`}
+      disabled={cacheState.status === 'loading'}
+      onClick={onSync}
+      title="Rafraîchir les taux poe.ninja & caches Trade2"
+      aria-label="Rafraîchir les taux poe.ninja"
+    >
+      <RefreshIcon size={13} />
+    </button>
+  );
 
   return (
     <>
@@ -129,69 +107,63 @@ export function FooterBar({
                 <CurrencyIcon currency="exalted" staticData={resolvedStatic} size={18} />
                 <span>ex</span>
               </button>
+              {syncButton}
             </>
           )}
-        {cacheState.status === 'loading' && (
-          <>
-            <span className="status-dot dot-loading" />
-            <span className="footer-league">{cacheState.message}</span>
-          </>
-        )}
-        {cacheState.status === 'error' && (
-          <>
-            <span className="status-dot dot-error" />
-            <span className="footer-league" title={cacheState.message}>
-              Cache indisponible
-            </span>
-          </>
-        )}
-      </div>
-
-      <div className="footer-right">
-        {releaseInfo?.hasUpdate && releaseInfo.latestVersion && releaseInfo.htmlUrl && (
-          <button
-            type="button"
-            className="update-badge-btn mono"
-            onClick={() => onOpenReleaseUrl(releaseInfo.htmlUrl!)}
-            title="Nouvelle version disponible — ouvrir la page de téléchargement"
-            aria-label={`Nouvelle version v${releaseInfo.latestVersion} disponible — ouvrir la page de téléchargement`}
-          >
-            ↑ v{releaseInfo.latestVersion}
-          </button>
-        )}
-
-        <div
-          className="rate-gauge"
-          title={gaugeTooltip}
-          aria-label={`Utilisation rate-limit ${pct}%`}
-        >
-          {remainingCooldownSecs > 0 ? (
-            <span className="cooldown-pill mono">cooldown {remainingCooldownSecs}s</span>
-          ) : (
+          {cacheState.status === 'loading' && (
             <>
-              <div className="rate-gauge-track">
-                <div
-                  className={`rate-gauge-fill gauge-${level}`}
-                  style={{ width: `${Math.max(pct, pct > 0 ? 12 : 0)}%` }}
-                />
-              </div>
-              <span className={`rate-gauge-label mono gauge-text-${level}`}>{pct}%</span>
+              <span className="status-dot dot-loading" />
+              <span className="footer-league">{cacheState.message}</span>
+              {syncButton}
+            </>
+          )}
+          {cacheState.status === 'error' && (
+            <>
+              <span className="status-dot dot-error" />
+              <span className="footer-league" title={cacheState.message}>
+                Cache indisponible
+              </span>
+              {syncButton}
             </>
           )}
         </div>
 
-        <button
-          type="button"
-          className={`icon-btn footer-sync-btn ${cacheState.status === 'loading' ? 'is-spinning' : ''}`}
-          disabled={cacheState.status === 'loading'}
-          onClick={onSync}
-          title="Synchroniser les caches Trade2 & taux poe.ninja"
-          aria-label="Synchroniser"
-        >
-          <RefreshIcon size={13} />
-        </button>
-      </div>
-    </footer>
+        <div className="footer-right">
+          {releaseInfo?.hasUpdate && releaseInfo.latestVersion && releaseInfo.htmlUrl && (
+            <button
+              type="button"
+              className="update-badge-btn mono"
+              onClick={() => onOpenReleaseUrl(releaseInfo.htmlUrl!)}
+              title="Nouvelle version disponible — ouvrir la page de téléchargement"
+              aria-label={`Nouvelle version v${releaseInfo.latestVersion} disponible — ouvrir la page de téléchargement`}
+            >
+              ↑ v{releaseInfo.latestVersion}
+            </button>
+          )}
+
+          <div
+            className={`rate-gauge rate-gauge-${presentation.level}`}
+            title={presentation.tooltip}
+            aria-label={presentation.tooltip.split('\n')[0]}
+          >
+            {presentation.level === 'ok' && presentation.barWidthPct === 0 ? (
+              <span className="rate-gauge-dot gauge-ok" aria-hidden="true" />
+            ) : (
+              <div className="rate-gauge-track">
+                <div
+                  className={`rate-gauge-fill gauge-${presentation.level}`}
+                  style={{ width: `${presentation.barWidthPct}%` }}
+                />
+              </div>
+            )}
+            <span
+              className={`rate-gauge-label ${presentation.level === 'ok' ? '' : 'mono'} gauge-text-${presentation.level}`}
+            >
+              {presentation.displayText}
+            </span>
+          </div>
+        </div>
+      </footer>
     </>
   );
 }

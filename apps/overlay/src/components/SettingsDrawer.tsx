@@ -77,6 +77,12 @@ export function SettingsDrawer({
   const [autoEstimateWellChoice1, setAutoEstimateWellChoice1] = useState<boolean>(
     settings.autoEstimateWellChoice1,
   );
+  const [ritualPatientDevotion, setRitualPatientDevotion] = useState<boolean>(
+    settings.ritualPatientDevotion,
+  );
+  const [showDetailedAffixBar, setShowDetailedAffixBar] = useState<boolean>(
+    settings.showDetailedAffixBar,
+  );
   const [autostart, setAutostart] = useState<boolean>(initialAutostartEnabled);
   const [autostartError, setAutostartError] = useState<string | null>(null);
   const [poeSessId, setPoeSessId] = useState<string>(settings.poeSessId ?? '');
@@ -177,6 +183,8 @@ export function SettingsDrawer({
         uiScale,
         fontStyle,
         autoEstimateWellChoice1,
+        ritualPatientDevotion,
+        showDetailedAffixBar,
         hasCompletedOnboarding: settings.hasCompletedOnboarding,
       };
       if (league.trim()) {
@@ -364,6 +372,38 @@ export function SettingsDrawer({
             <div className="setting-hint">
               Estime automatiquement en 1 passe chaque choix ayant un poids méta ≥ 2.0 tant que
               la jauge rate-limit reste &lt; 60%. Les autres lignes gardent le bouton « Estimer ».
+            </div>
+          </div>
+
+          <div className="setting-field">
+            <label className="setting-toggle-row" htmlFor="set-ritual-patient-devotion">
+              <input
+                id="set-ritual-patient-devotion"
+                type="checkbox"
+                checked={ritualPatientDevotion}
+                onChange={(e) => setRitualPatientDevotion(e.target.checked)}
+              />
+              <span>Patient Devotion (-50% coût Defer Ritual)</span>
+            </label>
+            <div className="setting-hint">
+              Divise par deux l'estimation du coût de Deferral Ritual (×0.5) lors de l'analyse des
+              Faveurs quand le coût exact n'apparaît pas dans l'infobulle.
+            </div>
+          </div>
+
+          <div className="setting-field">
+            <label className="setting-toggle-row" htmlFor="set-detailed-affix-bar">
+              <input
+                id="set-detailed-affix-bar"
+                type="checkbox"
+                checked={showDetailedAffixBar}
+                onChange={(e) => setShowDetailedAffixBar(e.target.checked)}
+              />
+              <span>Afficher la barre Préfixes/Suffixes détaillée</span>
+            </label>
+            <div className="setting-hint">
+              Affiche la barre complète des scores Préfixes/Suffixes au-dessus des mods (sinon
+              résumée en pastille compacte dans l'en-tête ; toujours affichée pour Well of Souls).
             </div>
           </div>
 
