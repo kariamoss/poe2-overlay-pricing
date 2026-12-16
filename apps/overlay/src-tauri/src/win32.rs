@@ -252,6 +252,109 @@ pub fn clamp_overlay_position_to_bounds(
     (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorSide {
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InspectorWindowPlacement {
+    pub side: InspectorSide,
+    pub rect: WindowRect,
+}
+
+/// Computes physical screen bounds for the secondary `inspector` window beside `main_rect`:
+/// - Chooses right of `main_rect` if `main.right + gap + w <= work_area.right`, otherwise left.
+/// - Clamps `final_height` to `[140, (work_area.height() - 16).max(160)]` so items fit without
+///   scrollbars whenever screen height allows.
+/// - Starts at `y = main_rect.top + desired_offset_y_px` (to horizontally align both mod lists),
+///   lowers just enough when a very short item would sit above `eye_y + 24`, then clamps cleanly
+///   within `work_area` with an 8 px margin.
+/// Never modifies `main_rect`.
+pub fn compute_inspector_bounds(
+    main_rect: WindowRect,
+    inspector_w: i32,
+    natural_height_px: i32,
+    anchor_y_offset_px: i32,
+    desired_offset_y_px: i32,
+    gap: i32,
+    work_area: Option<WindowRect>,
+) -> InspectorWindowPlacement {
+    const MARGIN: i32 = 8;
+    const EYE_CLEARANCE_PX: i32 = 24;
+    let w = inspector_w.max(1);
+    let base_y = main_rect.top + desired_offset_y_px;
+
+    let Some(bounds) = work_area else {
+        let h = natural_height_px.max(140);
+        let x = main_rect.right + gap;
+        let mut y = base_y;
+        let eye_y = main_rect.top + anchor_y_offset_px;
+        if y + h < eye_y + EYE_CLEARANCE_PX {
+            y = (eye_y + EYE_CLEARANCE_PX - h)
+                .min(main_rect.bottom - h)
+                .max(base_y);
+        }
+        return InspectorWindowPlacement {
+            side: InspectorSide::Right,
+            rect: WindowRect {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            },
+        };
+    };
+
+    let max_height = (bounds.bottom - bounds.top - 2 * MARGIN).max(160);
+    let final_height = natural_height_px.clamp(140, max_height);
+
+    let fits_right = main_rect.right + gap + w <= bounds.right;
+    let fits_left = main_rect.left - gap - w >= bounds.left;
+
+    let (side, raw_x) = if fits_right {
+        (InspectorSide::Right, main_rect.right + gap)
+    } else if fits_left {
+        (InspectorSide::Left, main_rect.left - gap - w)
+    } else {
+        let space_right = bounds.right - main_rect.right;
+        let space_left = main_rect.left - bounds.left;
+        if space_right >= space_left {
+            (InspectorSide::Right, main_rect.right + gap)
+        } else {
+            (InspectorSide::Left, main_rect.left - gap - w)
+        }
+    };
+
+    let min_x = bounds.left;
+    let max_x = (bounds.right - w).max(min_x);
+    let x = raw_x.clamp(min_x, max_x);
+
+    let mut y = base_y;
+    let eye_y = main_rect.top + anchor_y_offset_px;
+    if y + final_height < eye_y + EYE_CLEARANCE_PX {
+        y = (eye_y + EYE_CLEARANCE_PX - final_height)
+            .min(main_rect.bottom - final_height)
+            .max(base_y);
+    }
+
+    if y + final_height > bounds.bottom - MARGIN {
+        y = bounds.bottom - MARGIN - final_height;
+    }
+    y = y.max(bounds.top + MARGIN);
+
+    InspectorWindowPlacement {
+        side,
+        rect: WindowRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + final_height,
+        },
+    }
+}
+
 pub const AUTOSTART_VALUE_NAME: &str = "PoE2LocalPricecheck";
 pub const AUTOSTART_CLI_FLAG: &str = "--autostart";
 pub const TRAY_TOOLTIP_ACTIVE: &str = "PoE2 Pricecheck — Prêt (Alt+E)";
@@ -414,7 +517,8 @@ mod imp {
         DwmFlush, DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
     };
     use windows::Win32::Graphics::Gdi::{
-        ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST,
     };
     use windows::Win32::Security::{
         GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
@@ -443,7 +547,7 @@ mod imp {
         EnumWindows, FindWindowW, GetClassNameW, GetClientRect, GetCursorPos,
         GetForegroundWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
         GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow,
-        ShowWindow, SW_HIDE, SW_SHOWNA,
+        SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA,
     };
 
     const KEY_RELEASE_TIMEOUT_MS: u64 = 400;
@@ -852,6 +956,46 @@ mod imp {
                 None
             }
         }
+    }
+
+    pub fn get_monitor_work_area_for_window(hwnd_raw: isize) -> Option<WindowRect> {
+        if hwnd_raw == 0 {
+            return None;
+        }
+        unsafe {
+            let hmonitor = MonitorFromWindow(
+                HWND(hwnd_raw as *mut c_void),
+                MONITOR_DEFAULTTONEAREST,
+            );
+            if hmonitor.is_invalid() {
+                return None;
+            }
+            let mut info: MONITORINFO = zeroed();
+            info.cbSize = size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(hmonitor, &mut info).as_bool() {
+                Some(rect_from_win32(info.rcWork))
+            } else {
+                None
+            }
+        }
+    }
+
+    pub fn get_window_rect_raw(hwnd_raw: isize) -> Option<WindowRect> {
+        if hwnd_raw == 0 {
+            return None;
+        }
+        let mut rect = RECT::default();
+        unsafe {
+            if GetWindowRect(HWND(hwnd_raw as *mut c_void), &mut rect).is_ok() {
+                Some(rect_from_win32(rect))
+            } else {
+                None
+            }
+        }
+    }
+
+    pub fn get_foreground_hwnd_raw() -> isize {
+        unsafe { GetForegroundWindow().0 as isize }
     }
 
     pub fn get_foreground_poe_info() -> Option<ForegroundPoeInfo> {
@@ -1322,6 +1466,30 @@ mod imp {
         }
     }
 
+    pub fn set_window_bounds_raw(
+        hwnd_raw: isize,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) -> bool {
+        if hwnd_raw == 0 || width <= 0 || height <= 0 {
+            return false;
+        }
+        unsafe {
+            SetWindowPos(
+                HWND(hwnd_raw as *mut c_void),
+                HWND::default(),
+                x,
+                y,
+                width,
+                height,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            .is_ok()
+        }
+    }
+
     pub fn refocus_window(hwnd_raw: isize) -> bool {
         if hwnd_raw == 0 {
             return false;
@@ -1384,6 +1552,18 @@ mod imp {
         })
     }
 
+    pub fn get_monitor_work_area_for_window(_hwnd_raw: isize) -> Option<WindowRect> {
+        get_monitor_work_area(0, 0)
+    }
+
+    pub fn get_window_rect_raw(_hwnd_raw: isize) -> Option<WindowRect> {
+        None
+    }
+
+    pub fn get_foreground_hwnd_raw() -> isize {
+        0
+    }
+
     pub fn get_foreground_poe_info() -> Option<ForegroundPoeInfo> {
         None
     }
@@ -1430,6 +1610,16 @@ mod imp {
 
     pub fn show_window_raw(_hwnd_raw: isize) {}
 
+    pub fn set_window_bounds_raw(
+        _hwnd_raw: isize,
+        _x: i32,
+        _y: i32,
+        _width: i32,
+        _height: i32,
+    ) -> bool {
+        false
+    }
+
     pub fn is_window_visible_raw(_hwnd_raw: isize) -> bool {
         false
     }
@@ -1453,10 +1643,11 @@ mod imp {
 
 pub use imp::{
     capture_item_text, check_elevation_mismatch, disable_dwm_transitions, find_poe2_window_info,
-    flush_dwm_twice, get_autostart_enabled, get_cursor_pos, get_foreground_poe_info,
-    get_monitor_work_area, hide_window_raw, is_poe2_running, is_window_visible_raw,
-    read_clipboard_text, refocus_window, set_autostart_enabled, show_window_raw,
-    write_clipboard_text,
+    flush_dwm_twice, get_autostart_enabled, get_cursor_pos, get_foreground_hwnd_raw,
+    get_foreground_poe_info, get_monitor_work_area, get_monitor_work_area_for_window,
+    get_window_rect_raw, hide_window_raw, is_poe2_running, is_window_visible_raw,
+    read_clipboard_text, refocus_window, set_autostart_enabled, set_window_bounds_raw,
+    show_window_raw, write_clipboard_text,
 };
 
 #[cfg(test)]
@@ -1747,5 +1938,76 @@ mod tests {
         // Once manual/onboarding flags clear while PoE2 is closed and window still visible -> hides
         let a_clear = machine.step(false, false, false, true);
         assert!(a_clear.hide_overlay);
+    }
+
+    #[test]
+    fn compute_inspector_bounds_handles_normal_tall_short_and_giant_items() {
+        let work_area = WindowRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+
+        // 1. Normal item shifted by desired_offset_y_px so mod lists align horizontally
+        let main_mid = WindowRect {
+            left: 400,
+            top: 200,
+            right: 920,
+            bottom: 840,
+        };
+        let normal_right =
+            compute_inspector_bounds(main_mid, 384, 420, 480, 90, 8, Some(work_area));
+        assert_eq!(normal_right.side, InspectorSide::Right);
+        assert_eq!(normal_right.rect.left, 928);
+        assert_eq!(normal_right.rect.top, 290);
+        assert_eq!(normal_right.rect.height(), 420);
+
+        let main_right = WindowRect {
+            left: 1350,
+            top: 180,
+            right: 1870,
+            bottom: 740,
+        };
+        let normal_left =
+            compute_inspector_bounds(main_right, 384, 320, 200, 0, 8, Some(work_area));
+        assert_eq!(normal_left.side, InspectorSide::Left);
+        assert_eq!(normal_left.rect.right, 1350 - 8);
+        assert_eq!(normal_left.rect.top, 180);
+        assert_eq!(normal_left.rect.height(), 320);
+
+        // 2. Tall item near bottom of screen raises `y` instead of clipping height
+        let main_low = WindowRect {
+            left: 400,
+            top: 520,
+            right: 920,
+            bottom: 1040,
+        };
+        let tall_near_bottom =
+            compute_inspector_bounds(main_low, 384, 700, 300, 80, 8, Some(work_area));
+        assert_eq!(tall_near_bottom.rect.height(), 700);
+        assert_eq!(tall_near_bottom.rect.bottom, 1080 - 8);
+        assert_eq!(tall_near_bottom.rect.top, 1080 - 8 - 700);
+
+        // 3. Very short item lowers `y` just enough to stay reachable horizontally from the eye button
+        let main_tall = WindowRect {
+            left: 400,
+            top: 150,
+            right: 920,
+            bottom: 850,
+        };
+        let short_item =
+            compute_inspector_bounds(main_tall, 384, 180, 500, 60, 8, Some(work_area));
+        // eye_y = 150 + 500 = 650 -> eye_y + 24 - 180 = 494
+        assert_eq!(short_item.rect.height(), 180);
+        assert_eq!(short_item.rect.top, 494);
+        assert_eq!(short_item.rect.bottom, 650 + 24);
+
+        // 4. Giant item exceeding screen height is capped cleanly to work_area.height - 16
+        let giant_item =
+            compute_inspector_bounds(main_mid, 384, 1450, 300, 90, 8, Some(work_area));
+        assert_eq!(giant_item.rect.height(), 1080 - 16);
+        assert_eq!(giant_item.rect.top, 8);
+        assert_eq!(giant_item.rect.bottom, 1080 - 8);
     }
 }

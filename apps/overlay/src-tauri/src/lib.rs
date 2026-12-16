@@ -1,4 +1,5 @@
 pub mod http;
+pub mod ritual;
 pub mod storage;
 pub mod well_of_souls;
 pub mod win32;
@@ -25,6 +26,7 @@ pub struct OverlayState {
     pub last_shown_at: Mutex<Option<Instant>>,
     pub last_poe_hwnd: Mutex<Option<isize>>,
     pub pending_well_scan: Mutex<Option<well_of_souls::PendingWellScan>>,
+    pub pending_ritual_capture: Mutex<Option<ritual::PendingRitualCapture>>,
     pub active_well_panel_rect: Mutex<Option<win32::WindowRect>>,
     pub lifecycle_machine: Mutex<win32::Poe2LifecycleMachine>,
     pub started_with_autostart: bool,
@@ -41,6 +43,7 @@ impl Default for OverlayState {
             last_shown_at: Mutex::new(None),
             last_poe_hwnd: Mutex::new(None),
             pending_well_scan: Mutex::new(None),
+            pending_ritual_capture: Mutex::new(None),
             active_well_panel_rect: Mutex::new(None),
             lifecycle_machine: Mutex::new(win32::Poe2LifecycleMachine::new()),
             started_with_autostart: win32::has_autostart_arg(std::env::args()),
@@ -81,6 +84,7 @@ fn show_overlay_near(
     game_rect: Option<win32::WindowRect>,
     poe_hwnd: Option<isize>,
 ) {
+    hide_inspector_window_internal(app);
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
@@ -126,6 +130,7 @@ fn show_overlay_for_well(
     game_rect: Option<win32::WindowRect>,
     poe_hwnd: Option<isize>,
 ) {
+    hide_inspector_window_internal(app);
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
@@ -145,6 +150,7 @@ fn show_overlay_for_well(
 }
 
 fn hide_overlay_internal(app: &AppHandle, explicit_hwnd: Option<isize>, allow_refocus: bool) {
+    hide_inspector_window_internal(app);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }
@@ -382,6 +388,155 @@ fn hide_to_tray(app: AppHandle) {
     hide_overlay_internal(&app, None, false);
 }
 
+fn hide_inspector_window_internal(app: &AppHandle) {
+    let Some(insp_win) = app.get_webview_window("inspector") else {
+        return;
+    };
+    let was_focused = insp_win.is_focused().unwrap_or(false);
+    #[cfg(windows)]
+    if let Ok(hwnd) = insp_win.hwnd() {
+        win32::hide_window_raw(hwnd.0 as isize);
+    }
+    let _ = insp_win.hide();
+
+    if was_focused {
+        if let Some(main_win) = app.get_webview_window("main") {
+            if main_win.is_visible().unwrap_or(false) {
+                let _ = main_win.set_focus();
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn show_inspector_window(
+    app: AppHandle,
+    height_logical: f64,
+    anchor_y_offset_logical: f64,
+    width_logical: Option<f64>,
+    desired_offset_y_logical: Option<f64>,
+) -> String {
+    let Some(main_win) = app.get_webview_window("main") else {
+        return "right".to_string();
+    };
+    let Some(insp_win) = app.get_webview_window("inspector") else {
+        return "right".to_string();
+    };
+
+    if !main_win.is_visible().unwrap_or(false) {
+        return "closed".to_string();
+    }
+
+    let scale = main_win.scale_factor().unwrap_or(1.0);
+    let main_hwnd_raw = {
+        #[cfg(windows)]
+        {
+            main_win.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0)
+        }
+        #[cfg(not(windows))]
+        {
+            0
+        }
+    };
+
+    let main_rect = win32::get_window_rect_raw(main_hwnd_raw).unwrap_or_else(|| {
+        let pos = main_win
+            .outer_position()
+            .unwrap_or(PhysicalPosition::new(100, 100));
+        let size = main_win.outer_size().ok();
+        let w = size
+            .map(|s| s.width as i32)
+            .unwrap_or((DEFAULT_OVERLAY_WIDTH as f64 * scale).round() as i32);
+        let h = size
+            .map(|s| s.height as i32)
+            .unwrap_or((DEFAULT_OVERLAY_HEIGHT as f64 * scale).round() as i32);
+        win32::WindowRect {
+            left: pos.x,
+            top: pos.y,
+            right: pos.x + w,
+            bottom: pos.y + h,
+        }
+    });
+
+    let work_area = win32::get_monitor_work_area_for_window(main_hwnd_raw).or_else(|| {
+        win32::get_monitor_work_area(
+            (main_rect.left + main_rect.right) / 2,
+            (main_rect.top + main_rect.bottom) / 2,
+        )
+    });
+
+    let insp_w_logical = width_logical
+        .filter(|w| w.is_finite() && *w > 0.0)
+        .unwrap_or(384.0)
+        .clamp(300.0, 560.0);
+    let insp_h_logical = if height_logical.is_finite() && height_logical > 0.0 {
+        height_logical
+    } else {
+        420.0
+    };
+    let anchor_y_logical = if anchor_y_offset_logical.is_finite() {
+        anchor_y_offset_logical
+    } else {
+        0.0
+    };
+    let desired_offset_y_logical_val = desired_offset_y_logical
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0);
+
+    let insp_w_phys = (insp_w_logical * scale).round() as i32;
+    let natural_h_phys = (insp_h_logical * scale).round() as i32;
+    let anchor_y_phys = (anchor_y_logical * scale).round() as i32;
+    let desired_offset_y_phys = (desired_offset_y_logical_val * scale).round() as i32;
+    let gap_phys = (8.0 * scale).round() as i32;
+
+    let placement = win32::compute_inspector_bounds(
+        main_rect,
+        insp_w_phys,
+        natural_h_phys,
+        anchor_y_phys,
+        desired_offset_y_phys,
+        gap_phys,
+        work_area,
+    );
+
+    #[cfg(windows)]
+    if let Ok(insp_hwnd) = insp_win.hwnd() {
+        let hwnd_raw = insp_hwnd.0 as isize;
+        let _ = win32::set_window_bounds_raw(
+            hwnd_raw,
+            placement.rect.left,
+            placement.rect.top,
+            placement.rect.width(),
+            placement.rect.height(),
+        );
+        win32::show_window_raw(hwnd_raw);
+        return match placement.side {
+            win32::InspectorSide::Left => "left".to_string(),
+            win32::InspectorSide::Right => "right".to_string(),
+        };
+    }
+
+    let _ = insp_win.set_position(Position::Physical(PhysicalPosition::new(
+        placement.rect.left,
+        placement.rect.top,
+    )));
+    let _ = insp_win.set_size(Size::Logical(LogicalSize::new(
+        placement.rect.width() as f64 / scale,
+        placement.rect.height() as f64 / scale,
+    )));
+    let _ = insp_win.show();
+
+    match placement.side {
+        win32::InspectorSide::Left => "left".to_string(),
+        win32::InspectorSide::Right => "right".to_string(),
+    }
+}
+
+#[tauri::command]
+fn hide_inspector_window(app: AppHandle) {
+    hide_inspector_window_internal(&app);
+}
+
 #[tauri::command]
 fn resize_overlay_height(
     app: AppHandle,
@@ -560,6 +715,99 @@ fn clear_well_anchor(state: State<'_, OverlayState>) {
     }
 }
 
+async fn capture_with_overlay_hidden<T, F>(
+    app: &AppHandle,
+    reposition_well: Option<(win32::WindowRect, win32::WindowRect)>,
+    capture_fn: F,
+) -> Result<(T, bool, Option<PhysicalPosition<i32>>), String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    let window_opt = app.get_webview_window("main");
+    let overlay_hwnd_raw = {
+        #[cfg(windows)]
+        {
+            window_opt
+                .as_ref()
+                .and_then(|w| w.hwnd().ok())
+                .map(|h| h.0 as isize)
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    };
+    let overlay_was_visible = overlay_hwnd_raw
+        .map(win32::is_window_visible_raw)
+        .unwrap_or(false)
+        || window_opt
+            .as_ref()
+            .is_some_and(|w| w.is_visible().unwrap_or(false));
+    let prev_pos = if overlay_was_visible {
+        window_opt.as_ref().and_then(|w| w.outer_position().ok())
+    } else {
+        None
+    };
+
+    if overlay_was_visible {
+        let app_clone = app.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = app.run_on_main_thread(move || {
+            app_clone
+                .state::<OverlayState>()
+                .suppress_next_focus_refocus
+                .store(true, Ordering::SeqCst);
+            if let Some((well_panel_rect, game_rect)) = reposition_well {
+                apply_well_overlay_position(&app_clone, well_panel_rect, Some(game_rect));
+            }
+            if let Some(win) = app_clone.get_webview_window("main") {
+                let _ = win.hide();
+            }
+            if let Some(hwnd) = overlay_hwnd_raw {
+                win32::hide_window_raw(hwnd);
+            }
+            let _ = tx.send(());
+        });
+        let _ = rx.await;
+
+        // Release UI thread while DWM finishes recompositing the desktop without the overlay
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let _ = tauri::async_runtime::spawn_blocking(win32::flush_dwm_twice).await;
+    }
+
+    let capture_res = tauri::async_runtime::spawn_blocking(capture_fn)
+        .await
+        .map_err(|e| format!("Capture écran paniquée: {e}"))?;
+
+    // Immediately re-show the overlay BEFORE OCR runs
+    if overlay_was_visible {
+        let app_clone = app.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = app.run_on_main_thread(move || {
+            if let Some((well_panel_rect, game_rect)) = reposition_well {
+                apply_well_overlay_position(&app_clone, well_panel_rect, Some(game_rect));
+            }
+            if let Ok(mut guard) = app_clone.state::<OverlayState>().last_shown_at.lock() {
+                *guard = Some(Instant::now());
+            }
+            if let Some(win) = app_clone.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+            app_clone
+                .state::<OverlayState>()
+                .suppress_next_focus_refocus
+                .store(false, Ordering::SeqCst);
+            let _ = tx.send(());
+        });
+        let _ = rx.await;
+    }
+
+    let value = capture_res?;
+    Ok((value, overlay_was_visible, prev_pos))
+}
+
 #[tauri::command]
 async fn scan_well_of_souls(
     app: AppHandle,
@@ -661,94 +909,21 @@ async fn scan_well_of_souls(
         return Ok(pre_result);
     }
 
-    // Check overlay visibility via Win32 IsWindowVisible (with Tauri fallback).
-    let window_opt = app.get_webview_window("main");
-    let overlay_hwnd_raw = {
-        #[cfg(windows)]
-        {
-            window_opt
-                .as_ref()
-                .and_then(|w| w.hwnd().ok())
-                .map(|h| h.0 as isize)
-        }
-        #[cfg(not(windows))]
-        {
-            None
-        }
-    };
-    let overlay_was_visible = overlay_hwnd_raw
-        .map(win32::is_window_visible_raw)
-        .unwrap_or(false)
-        || window_opt
-            .as_ref()
-            .is_some_and(|w| w.is_visible().unwrap_or(false));
-    let prev_pos = if overlay_was_visible {
-        window_opt.as_ref().and_then(|w| w.outer_position().ok())
-    } else {
-        None
-    };
-
     eprintln!(
-        "[WellOfSouls] Scan: force_scan={force_scan}, overlay_was_visible={overlay_was_visible}, wellPanelRect=({},{},{},{})",
+        "[WellOfSouls] Scan: force_scan={force_scan}, wellPanelRect=({},{},{},{})",
         well_panel_rect.left,
         well_panel_rect.top,
         well_panel_rect.right,
         well_panel_rect.bottom,
     );
 
-    if overlay_was_visible {
-        let app_clone = app.clone();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let _ = app.run_on_main_thread(move || {
-            app_clone
-                .state::<OverlayState>()
-                .suppress_next_focus_refocus
-                .store(true, Ordering::SeqCst);
-            apply_well_overlay_position(&app_clone, well_panel_rect, Some(game_rect));
-            if let Some(win) = app_clone.get_webview_window("main") {
-                let _ = win.hide();
-            }
-            if let Some(hwnd) = overlay_hwnd_raw {
-                win32::hide_window_raw(hwnd);
-            }
-            let _ = tx.send(());
-        });
-        let _ = rx.await;
+    let (bmp, overlay_was_visible, prev_pos) = capture_with_overlay_hidden(
+        &app,
+        Some((well_panel_rect, game_rect)),
+        move || well_of_souls::capture_screen_rect_bgra(well_panel_rect),
+    )
+    .await?;
 
-        // Release UI thread while DWM finishes recompositing the desktop without the overlay
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let _ = tauri::async_runtime::spawn_blocking(win32::flush_dwm_twice).await;
-    }
-
-    let capture_res = tauri::async_runtime::spawn_blocking(move || {
-        well_of_souls::capture_screen_rect_bgra(well_panel_rect)
-    })
-    .await
-    .map_err(|e| format!("Capture Well of Souls paniquée: {e}"))?;
-
-    // Immediately re-show the overlay at wellPanelRect.right + 14px BEFORE OCR runs
-    if overlay_was_visible {
-        let app_clone = app.clone();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let _ = app.run_on_main_thread(move || {
-            apply_well_overlay_position(&app_clone, well_panel_rect, Some(game_rect));
-            if let Ok(mut guard) = app_clone.state::<OverlayState>().last_shown_at.lock() {
-                *guard = Some(Instant::now());
-            }
-            if let Some(win) = app_clone.get_webview_window("main") {
-                let _ = win.show();
-                let _ = win.set_focus();
-            }
-            app_clone
-                .state::<OverlayState>()
-                .suppress_next_focus_refocus
-                .store(false, Ordering::SeqCst);
-            let _ = tx.send(());
-        });
-        let _ = rx.await;
-    }
-
-    let bmp = capture_res?;
     let ocr_lines = tauri::async_runtime::spawn_blocking(move || {
         well_of_souls::ocr_bgra_bitmap(&bmp)
     })
@@ -794,6 +969,142 @@ async fn scan_well_of_souls(
             line.y_ratio, line.x_ratio, line.text
         );
     }
+
+    Ok(result)
+}
+
+#[tauri::command]
+async fn scan_ritual_tribute(
+    app: AppHandle,
+    cursor_x: i32,
+    cursor_y: i32,
+    force_scan: bool,
+) -> Result<ritual::RitualScanResult, String> {
+    if !force_scan {
+        let state = app.state::<OverlayState>();
+        let well_active = state
+            .active_well_panel_rect
+            .lock()
+            .ok()
+            .is_some_and(|g| g.is_some());
+        let well_pending_detected = state
+            .pending_well_scan
+            .lock()
+            .ok()
+            .is_some_and(|g| g.as_ref().is_some_and(|p| p.result.detected));
+        if well_active || well_pending_detected {
+            return Ok(ritual::RitualScanResult {
+                detected: false,
+                tribute_cost: None,
+                defer_cost: None,
+                available_tribute: None,
+                ritual_panel_rect: None,
+                raw_debug_lines: None,
+            });
+        }
+    }
+
+    let preferred_hwnd = app
+        .state::<OverlayState>()
+        .last_poe_hwnd
+        .lock()
+        .ok()
+        .and_then(|g| *g);
+
+    let Some(poe_info) = win32::find_poe2_window_info(preferred_hwnd) else {
+        return Ok(ritual::RitualScanResult {
+            detected: false,
+            tribute_cost: None,
+            defer_cost: None,
+            available_tribute: None,
+            ritual_panel_rect: None,
+            raw_debug_lines: None,
+        });
+    };
+
+    let game_rect = poe_info.game_rect;
+    let hud_viewport = if force_scan {
+        well_of_souls::compute_hud_viewport(game_rect)
+    } else {
+        ritual::compute_hud_viewport_for_ritual(game_rect, cursor_x, cursor_y)
+    };
+
+    if !force_scan && !ritual::is_in_ritual_zone(hud_viewport, cursor_x, cursor_y) {
+        return Ok(ritual::RitualScanResult {
+            detected: false,
+            tribute_cost: None,
+            defer_cost: None,
+            available_tribute: None,
+            ritual_panel_rect: None,
+            raw_debug_lines: None,
+        });
+    }
+
+    let ritual_panel_rect = ritual::compute_ritual_panel_rect(hud_viewport);
+    let tooltip_rect = ritual::compute_ritual_tooltip_rect(hud_viewport, game_rect, cursor_x, cursor_y);
+
+    let pending_capture = if !force_scan {
+        app.state::<OverlayState>()
+            .pending_ritual_capture
+            .lock()
+            .ok()
+            .and_then(|mut guard| {
+                let pending = guard.take()?;
+                if pending.captured_at.elapsed().as_millis() <= 3000
+                    && pending.ritual_panel_rect == ritual_panel_rect
+                {
+                    Some(pending)
+                } else {
+                    None
+                }
+            })
+    } else {
+        if let Ok(mut guard) = app.state::<OverlayState>().pending_ritual_capture.lock() {
+            *guard = None;
+        }
+        None
+    };
+
+    let (panel_bmp, tooltip_bmp, eff_tooltip_rect, eff_cx, eff_cy) =
+        if let Some(pending) = pending_capture {
+            (
+                pending.panel_bitmap,
+                pending.tooltip_bitmap,
+                pending.tooltip_rect,
+                pending.cursor_x,
+                pending.cursor_y,
+            )
+        } else {
+            let ((p_bmp, t_bmp), _, _) = capture_with_overlay_hidden(&app, None, move || {
+                let p = well_of_souls::capture_screen_rect_bgra(ritual_panel_rect)?;
+                let t = well_of_souls::capture_screen_rect_bgra(tooltip_rect)?;
+                Ok((p, t))
+            })
+            .await?;
+            (p_bmp, t_bmp, tooltip_rect, cursor_x, cursor_y)
+        };
+
+    let (panel_lines, tooltip_lines) = tauri::async_runtime::spawn_blocking(move || {
+        let p_lines = well_of_souls::ocr_bgra_bitmap(&panel_bmp)?;
+        let t_lines = well_of_souls::ocr_bgra_bitmap(&tooltip_bmp)?;
+        Ok::<_, String>((p_lines, t_lines))
+    })
+    .await
+    .map_err(|e| format!("OCR Ritual paniqué: {e}"))??;
+
+    let result = ritual::extract_ritual_from_ocr_lines(
+        &panel_lines,
+        &tooltip_lines,
+        ritual_panel_rect,
+        eff_tooltip_rect,
+        eff_cx,
+        eff_cy,
+    );
+
+    eprintln!(
+        "[Ritual] OCR force_scan={force_scan} detected={} tribute={:?} defer={:?} avail={:?}",
+        result.detected, result.tribute_cost, result.defer_cost, result.available_tribute
+    );
 
     Ok(result)
 }
@@ -866,12 +1177,18 @@ pub fn run() {
                                         .state::<OverlayState>()
                                         .suppress_next_focus_refocus
                                         .store(true, Ordering::SeqCst);
+                                    hide_inspector_window_internal(&app_clone);
                                     if let Some(w) = app_clone.get_webview_window("main") {
                                         let _ = w.hide();
                                     }
                                     let _ = tx.send(());
                                 });
                                 let _ = rx.recv_timeout(std::time::Duration::from_millis(120));
+                            } else {
+                                let app_clone = app_handle.clone();
+                                let _ = app_handle.run_on_main_thread(move || {
+                                    hide_inspector_window_internal(&app_clone);
+                                });
                             }
 
                             if !poe_is_foreground {
@@ -912,6 +1229,13 @@ pub fn run() {
                             if let Ok(mut guard) = app_handle
                                 .state::<OverlayState>()
                                 .pending_well_scan
+                                .lock()
+                            {
+                                *guard = None;
+                            }
+                            if let Ok(mut guard) = app_handle
+                                .state::<OverlayState>()
+                                .pending_ritual_capture
                                 .lock()
                             {
                                 *guard = None;
@@ -983,6 +1307,48 @@ pub fn run() {
                                                 }
                                             }
                                         }
+                                    } else if ritual::should_pre_capture_ritual(
+                                        game_rect,
+                                        capture.cursor_x,
+                                        capture.cursor_y,
+                                    ) {
+                                        if overlay_is_active {
+                                            std::thread::sleep(std::time::Duration::from_millis(55));
+                                            win32::flush_dwm_twice();
+                                        }
+                                        let hud = ritual::compute_hud_viewport_for_ritual(
+                                            game_rect,
+                                            capture.cursor_x,
+                                            capture.cursor_y,
+                                        );
+                                        let ritual_panel_rect = ritual::compute_ritual_panel_rect(hud);
+                                        let tooltip_rect = ritual::compute_ritual_tooltip_rect(
+                                            hud,
+                                            game_rect,
+                                            capture.cursor_x,
+                                            capture.cursor_y,
+                                        );
+                                        if let (Ok(panel_bitmap), Ok(tooltip_bitmap)) = (
+                                            well_of_souls::capture_screen_rect_bgra(ritual_panel_rect),
+                                            well_of_souls::capture_screen_rect_bgra(tooltip_rect),
+                                        ) {
+                                            if let Ok(mut guard) = app_handle
+                                                .state::<OverlayState>()
+                                                .pending_ritual_capture
+                                                .lock()
+                                            {
+                                                *guard = Some(ritual::PendingRitualCapture {
+                                                    captured_at: Instant::now(),
+                                                    hud_viewport: hud,
+                                                    ritual_panel_rect,
+                                                    tooltip_rect,
+                                                    cursor_x: capture.cursor_x,
+                                                    cursor_y: capture.cursor_y,
+                                                    panel_bitmap,
+                                                    tooltip_bitmap,
+                                                });
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1043,19 +1409,26 @@ pub fn run() {
             get_startup_context,
             hide_to_tray,
             resize_overlay_height,
+            show_inspector_window,
+            hide_inspector_window,
             hide_and_refocus_game,
             suppress_refocus_once,
             scan_well_of_souls,
+            scan_ritual_tribute,
             position_overlay_for_well,
             clear_well_anchor,
         ])
         .on_window_event(|window, event| {
-            if window.label() != "main" {
+            let label = window.label();
+            if label != "main" && label != "inspector" {
                 return;
             }
             match event {
+                WindowEvent::Moved(_) if label == "main" => {
+                    hide_inspector_window_internal(window.app_handle());
+                }
                 WindowEvent::Focused(false) => {
-                    let app = window.app_handle();
+                    let app = window.app_handle().clone();
                     let state = app.state::<OverlayState>();
                     let elapsed_ms = state
                         .last_shown_at
@@ -1074,27 +1447,89 @@ pub fn run() {
                         return;
                     }
 
-                    if window.is_visible().unwrap_or(false) {
-                        let suppress = state
-                            .suppress_next_focus_refocus
-                            .swap(false, Ordering::SeqCst);
-                        hide_overlay_internal(app, None, !suppress);
-                    }
+                    // Brief settle before checking foreground HWND so switching focus
+                    // between `main` and `inspector` never triggers auto-hide.
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(35));
+                        let app_inner = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            let state = app_inner.state::<OverlayState>();
+                            let pinned_now = state.is_pinned.load(Ordering::SeqCst);
+                            let onboarding_now = state.is_onboarding.load(Ordering::SeqCst);
+                            if pinned_now || onboarding_now {
+                                return;
+                            }
+                            let Some(main_win) = app_inner.get_webview_window("main") else {
+                                return;
+                            };
+                            if !main_win.is_visible().unwrap_or(false) {
+                                return;
+                            }
+
+                            let insp_win = app_inner.get_webview_window("inspector");
+                            let fg_hwnd = win32::get_foreground_hwnd_raw();
+
+                            let main_hwnd = {
+                                #[cfg(windows)]
+                                {
+                                    main_win.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0)
+                                }
+                                #[cfg(not(windows))]
+                                {
+                                    0
+                                }
+                            };
+                            let insp_hwnd = {
+                                #[cfg(windows)]
+                                {
+                                    insp_win
+                                        .as_ref()
+                                        .and_then(|w| w.hwnd().ok())
+                                        .map(|h| h.0 as isize)
+                                        .unwrap_or(0)
+                                }
+                                #[cfg(not(windows))]
+                                {
+                                    0
+                                }
+                            };
+
+                            let is_overlay_fg = (main_hwnd != 0 && fg_hwnd == main_hwnd)
+                                || (insp_hwnd != 0 && fg_hwnd == insp_hwnd);
+                            let any_focused = main_win.is_focused().unwrap_or(false)
+                                || insp_win.is_some_and(|w| w.is_focused().unwrap_or(false));
+
+                            if is_overlay_fg || any_focused {
+                                return;
+                            }
+
+                            let suppress = state
+                                .suppress_next_focus_refocus
+                                .swap(false, Ordering::SeqCst);
+                            hide_overlay_internal(&app_inner, None, !suppress);
+                        });
+                    });
                 }
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
-                    hide_overlay_internal(window.app_handle(), None, true);
+                    if label == "inspector" {
+                        hide_inspector_window_internal(window.app_handle());
+                    } else {
+                        hide_overlay_internal(window.app_handle(), None, true);
+                    }
                 }
                 _ => {}
             }
         })
         .setup(move |app| {
-            // Disable DWM fade/transition animations on the overlay window so hide/move before
-            // screen capture is instantaneous with zero ghosting.
-            if let Some(window) = app.get_webview_window("main") {
-                #[cfg(windows)]
-                if let Ok(hwnd) = window.hwnd() {
-                    win32::disable_dwm_transitions(hwnd.0 as isize);
+            // Disable DWM fade/transition animations on both overlay windows so hide/show
+            // is instantaneous with zero ghosting.
+            for win_label in ["main", "inspector"] {
+                if let Some(window) = app.get_webview_window(win_label) {
+                    #[cfg(windows)]
+                    if let Ok(hwnd) = window.hwnd() {
+                        win32::disable_dwm_transitions(hwnd.0 as isize);
+                    }
                 }
             }
 
