@@ -7,13 +7,18 @@ import {
   TradeClientError,
   TradeDataLoader,
   buildTradeQuery,
+  buildRecombinatorTradeQueryOptions,
   buildWellSimulatedOverrides,
+  checkRecombinatorCompatibility,
   estimateDirectCurrencyPrice,
   estimatePrice,
+  evaluateRecombinatorCombo,
   evaluateWellOfSoulsOptions,
+  extractRecombinatorModPools,
   parsePoE2Item,
   rankItemMods,
   runSearchLadder,
+  suggestRecombinatorCombos,
   validateMetaWeights,
   type BuildTradeQueryOptions,
   type CurrencyRatesSnapshot,
@@ -23,6 +28,11 @@ import {
   type MetaWeights,
   type ParsedItem,
   type PriceEstimate,
+  type RecombinatorComboEvaluation,
+  type RecombinatorCompatibility,
+  type RecombinatorModPools,
+  type RecombinatorPoolMod,
+  type RecombinatorSuggestion,
   type SearchLadderResult,
   type SerializedRateLimitState,
   type TradeDataBundle,
@@ -117,6 +127,35 @@ export interface EstimateWellOptionRequest {
   baseRanking: ItemRankingResult;
   params: InteractiveSearchParams;
   baseEstimatedExalted?: number;
+}
+
+export interface RecombinatorComboEstimate {
+  status: 'idle' | 'loading' | 'done' | 'error';
+  estimate?: PriceEstimate;
+  estimatedExalted?: number;
+  displayPrice?: string;
+  totalHits?: number;
+  confidenceScore?: number;
+  tradeUrl?: string;
+  error?: string;
+}
+
+export interface EstimateRecombinatorComboRequest {
+  itemA: ParsedItem;
+  itemB: ParsedItem;
+  evaluation: RecombinatorComboEvaluation;
+  params?: {
+    status?: TradeSearchStatus;
+    priceOption?: TradePriceOption;
+    indexed?: TradeIndexedOption;
+    fuzzyPct?: number;
+  };
+}
+
+export interface RecombinatorPairAnalysis {
+  compatibility: RecombinatorCompatibility;
+  pools: RecombinatorModPools;
+  suggestions: RecombinatorSuggestion[];
 }
 
 export interface PricecheckOutcome {
@@ -428,6 +467,34 @@ export class OverlayPricecheckService {
     return rates;
   }
 
+  async loadSettingsOnly(): Promise<UserSettings> {
+    return this.ensureSettingsLoaded();
+  }
+
+  async refreshCachesIfStale(): Promise<ReadyEngineSnapshot> {
+    if (!this.initPromise || !this.tradeData) {
+      return this.initialize(false);
+    }
+
+    await this.ensureSettingsLoaded();
+    await this.loadRemoteMetaWeightsCacheAndMaybeSync(false);
+    const rates = await this.loadRatesForLeague(this.activeLeague, this.tradeData, false);
+    this.rates = rates;
+
+    const statsCount = this.tradeData.stats.reduce((sum, cat) => sum + cat.entries.length, 0);
+    return {
+      league: this.activeLeague,
+      leagues: this.tradeData.leagues,
+      rates,
+      staticData: this.tradeData.static,
+      statsCount,
+      lastSyncedAt: Date.now(),
+      settings: this.settings,
+      activeMetaWeights: this.getActiveMetaWeights(),
+      rateLimit: this.getRateLimitSnapshot(),
+    };
+  }
+
   async initialize(forceRefresh = false): Promise<ReadyEngineSnapshot> {
     if (!forceRefresh && this.initPromise) {
       return this.initPromise;
@@ -662,6 +729,131 @@ export class OverlayPricecheckService {
           : {}),
         ...(deltaExalted !== undefined ? { deltaExalted } : {}),
         ...(deltaFormatted !== undefined ? { deltaFormatted } : {}),
+        ...(ladder.tradeUrl ? { tradeUrl: ladder.tradeUrl } : {}),
+      };
+
+      return { result, rateLimit: this.getRateLimitSnapshot() };
+    } catch (err) {
+      const info = formatTradeSearchError(err);
+      return {
+        result: {
+          status: 'error',
+          error: info.title,
+        },
+        rateLimit: this.getRateLimitSnapshot(),
+      };
+    } finally {
+      await this.persistRateLimitState();
+    }
+  }
+
+  analyzeRecombinatorPair(itemA: ParsedItem, itemB: ParsedItem): RecombinatorPairAnalysis {
+    const matcher = this.statMatcher ?? new StatMatcher([]);
+    const metaWeights = this.getActiveMetaWeights();
+    const compatibility = checkRecombinatorCompatibility(
+      itemA,
+      itemB,
+      this.tradeData?.items,
+    );
+    const pools = extractRecombinatorModPools(itemA, itemB, metaWeights);
+    const suggestions = compatibility.compatible
+      ? suggestRecombinatorCombos(itemA, itemB, matcher, metaWeights, 3)
+      : [];
+    return {
+      compatibility,
+      pools,
+      suggestions,
+    };
+  }
+
+  evaluateRecombinatorSelection(
+    itemA: ParsedItem,
+    itemB: ParsedItem,
+    selectedFromA: readonly RecombinatorPoolMod[],
+    selectedFromB: readonly RecombinatorPoolMod[],
+  ): RecombinatorComboEvaluation {
+    const matcher = this.statMatcher ?? new StatMatcher([]);
+    return evaluateRecombinatorCombo(
+      itemA,
+      itemB,
+      selectedFromA,
+      selectedFromB,
+      matcher,
+      this.getActiveMetaWeights(),
+    );
+  }
+
+  async estimateRecombinatorComboPrice(
+    request: EstimateRecombinatorComboRequest,
+  ): Promise<{ result: RecombinatorComboEstimate; rateLimit: RateLimitSnapshot }> {
+    if (!this.tradeData || !this.statMatcher || !this.rates) {
+      await this.initialize(false);
+    }
+
+    const tradeData = this.tradeData;
+    const rates = this.rates;
+    if (!tradeData || !rates) {
+      throw new Error('Les caches Trade2 ne sont pas encore initialisés.');
+    }
+
+    const { itemA, itemB, evaluation, params } = request;
+    const status: TradeSearchStatus = params?.status ?? this.settings.defaultStatus;
+    const priceOption: TradePriceOption = params?.priceOption ?? this.settings.defaultPriceOption;
+    const indexed: TradeIndexedOption = params?.indexed ?? this.settings.defaultIndexed;
+    const fuzzyPct = params?.fuzzyPct ?? 0.10;
+
+    const { simulatedItem, simulatedRanking, queryOptions } = buildRecombinatorTradeQueryOptions(
+      itemA,
+      itemB,
+      evaluation,
+      {
+        status,
+        priceOption,
+        indexed,
+        fuzzyPct,
+        tradeStats: tradeData.stats,
+        tradeItems: tradeData.items,
+      },
+    );
+
+    try {
+      // Strictly 1 Trade2 pass (no Pass 2 fallback) to preserve quota
+      const ladder = await runSearchLadder({
+        item: simulatedItem,
+        ranking: simulatedRanking,
+        league: this.activeLeague,
+        client: this.tradeClient,
+        queryOptions,
+        allowPass2: false,
+      });
+
+      const estimate = estimatePrice(ladder.listings, rates, {
+        item: simulatedItem,
+        status: ladder.status,
+        totalHits: ladder.totalHits,
+        ladderStep: ladder.ladderStep,
+        appliedFilters: ladder.appliedFilters,
+        ranking: simulatedRanking,
+        staticData: tradeData.static,
+      });
+
+      let displayPrice = 'Aucun comparable';
+      if (estimate.hasEstimate && estimate.estimated) {
+        const raw = estimate.estimated.rawAmount ?? estimate.estimated.amount;
+        displayPrice = `~${formatAmountNumber(raw, estimate.estimated.currency)} ${formatShortCurrency(estimate.estimated.currency)}`;
+      } else if (estimate.nativeFloorPrice) {
+        displayPrice = `~${formatAmountNumber(estimate.nativeFloorPrice.amount, estimate.nativeFloorPrice.currency)} ${formatShortCurrency(estimate.nativeFloorPrice.currency)}`;
+      }
+
+      const result: RecombinatorComboEstimate = {
+        status: 'done',
+        estimate,
+        displayPrice,
+        totalHits: ladder.totalHits,
+        confidenceScore: estimate.confidence.score,
+        ...(estimate.estimatedExalted !== undefined
+          ? { estimatedExalted: estimate.estimatedExalted }
+          : {}),
         ...(ladder.tradeUrl ? { tradeUrl: ladder.tradeUrl } : {}),
       };
 

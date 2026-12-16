@@ -5,7 +5,9 @@ import {
   parseConverterAmount,
 } from '../src/utils/currency-converter.js';
 import {
+  computeItemFingerprint,
   getHistoryItemDisplayName,
+  isSameHistoryItem,
   MAX_ITEM_HISTORY,
   updateItemHistoryEntry,
   upsertItemHistory,
@@ -163,6 +165,50 @@ describe('Overlay item history (circular 5-item buffer)', () => {
     expect(history.map((e) => e.rawText)).toEqual(['RAW_C', 'RAW_B', 'RAW_A']);
     expect(history[2]?.outcome.ladder.totalHits).toBe(42);
     expect(history[2]?.activeTolerance).toBe('fuzzy10');
+  });
+
+  it('deduplicates identical items by normalized fingerprint even when rawText differs slightly', () => {
+    const first = makeHistoryEntry('X1', 'Grim Coil');
+    first.outcome.item.typeLine = 'Ruby Ring';
+    first.outcome.item.itemLevel = 78;
+    first.outcome.item.mods = [
+      {
+        id: 'm1',
+        affixGroupId: 1,
+        section: 'explicit',
+        tags: ['Life'],
+        rawText: '+72 to maximum Life',
+        statMatch: null,
+        unmet: false,
+      },
+    ];
+
+    const second = makeHistoryEntry('X2', 'Grim Coil');
+    second.rawText = 'RAW_X1\nNote: ~price 10 ex';
+    second.outcome.item.rawText = second.rawText;
+    second.outcome.item.typeLine = 'Ruby Ring';
+    second.outcome.item.itemLevel = 78;
+    second.outcome.item.mods = [
+      {
+        id: 'm2',
+        affixGroupId: 1,
+        section: 'explicit',
+        tags: ['Life'],
+        rawText: '+72   to maximum Life',
+        statMatch: null,
+        unmet: false,
+      },
+    ];
+
+    expect(computeItemFingerprint(first.outcome.item)).toBe(
+      computeItemFingerprint(second.outcome.item),
+    );
+    expect(isSameHistoryItem(first.outcome.item, second.outcome.item)).toBe(true);
+
+    let history = upsertItemHistory([], first);
+    history = upsertItemHistory(history, second);
+    expect(history).toHaveLength(1);
+    expect(history[0]?.rawText).toBe(second.rawText);
   });
 });
 

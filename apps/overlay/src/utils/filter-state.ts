@@ -12,6 +12,7 @@ import {
   type ItemRankingResult,
   type ParsedItem,
   type ParsedMod,
+  type SynergyKind,
   type TradeListing,
   type TradeRarityOption,
   type TradeStaticCategory,
@@ -50,6 +51,9 @@ export interface FilterRow {
   };
   score?: number;
   scoreTooltip?: string;
+  synergyDelta?: number;
+  synergyReason?: string;
+  synergyKind?: SynergyKind;
   sourceModIds?: string[];
   modId?: string;
   baseStatId?: string;
@@ -145,6 +149,13 @@ function formatModExplanationTooltip(
   }
   if (explanation.lowTierCapApplied !== undefined) {
     parts.push(`Plafond T6+ (${explanation.lowTierCapApplied})`);
+  }
+  if (explanation.synergyDelta !== undefined && Math.abs(explanation.synergyDelta) >= 0.05) {
+    const sign = explanation.synergyDelta >= 0 ? '+' : '';
+    const label = explanation.synergyReason
+      ? `${explanation.synergyReason} (${sign}${explanation.synergyDelta.toFixed(2)})`
+      : `Synergie ${sign}${explanation.synergyDelta.toFixed(2)}`;
+    parts.push(label);
   }
   return parts.join(' · ');
 }
@@ -493,6 +504,15 @@ export function buildInitialFilterRows(
     if (ranked) {
       row.score = ranked.score;
       row.scoreTooltip = formatModExplanationTooltip(ranked.score, ranked.explanation);
+      if (ranked.explanation.synergyDelta !== undefined) {
+        row.synergyDelta = ranked.explanation.synergyDelta;
+      }
+      if (ranked.explanation.synergyReason !== undefined) {
+        row.synergyReason = ranked.explanation.synergyReason;
+      }
+      if (ranked.explanation.synergyKind !== undefined) {
+        row.synergyKind = ranked.explanation.synergyKind;
+      }
     } else if (mod.unrevealed) {
       row.scoreTooltip = 'Mod Desecrated non révélé';
     } else if (!statId) {

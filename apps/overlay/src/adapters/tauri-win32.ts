@@ -47,6 +47,22 @@ export interface WellOfSoulsScanResult {
   reason?: string;
 }
 
+export interface StartupContext {
+  startedWithAutostart: boolean;
+  poe2Running: boolean;
+}
+
+export interface Poe2LifecycleEvent {
+  running: boolean;
+}
+
+function hasTauriInternals(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    '__TAURI_INTERNALS__' in (window as unknown as Record<string, unknown>)
+  );
+}
+
 export async function checkElevationMismatch(): Promise<ElevationStatus> {
   return invoke<ElevationStatus>('check_elevation_mismatch');
 }
@@ -107,7 +123,7 @@ export async function getOverlayVersion(): Promise<string> {
   try {
     return await getVersion();
   } catch {
-    return '1.1.1';
+    return '1.2.0';
   }
 }
 
@@ -172,5 +188,40 @@ export async function clearWellAnchor(): Promise<void> {
     await invoke<void>('clear_well_anchor');
   } catch {
     // Ignore outside Tauri runtime
+  }
+}
+
+export async function getAutostartEnabled(): Promise<boolean> {
+  if (!hasTauriInternals()) {
+    return false;
+  }
+  try {
+    return await invoke<boolean>('get_autostart_enabled');
+  } catch {
+    return false;
+  }
+}
+
+export async function setAutostartEnabled(enabled: boolean): Promise<void> {
+  if (!hasTauriInternals()) {
+    return;
+  }
+  await invoke<void>('set_autostart_enabled', { enabled });
+}
+
+export async function getStartupContext(): Promise<StartupContext> {
+  if (!hasTauriInternals()) {
+    return {
+      startedWithAutostart: false,
+      poe2Running: true,
+    };
+  }
+  try {
+    return await invoke<StartupContext>('get_startup_context');
+  } catch {
+    return {
+      startedWithAutostart: false,
+      poe2Running: true,
+    };
   }
 }

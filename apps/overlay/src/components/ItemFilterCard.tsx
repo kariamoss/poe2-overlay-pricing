@@ -1,4 +1,10 @@
-import type { ParsedItem, TradeRarityOption, WellOfSoulsOption } from '@poe2-pricecheck/core';
+import {
+  computeAffixBalance,
+  type ItemRankingResult,
+  type ParsedItem,
+  type TradeRarityOption,
+  type WellOfSoulsOption,
+} from '@poe2-pricecheck/core';
 import {
   getIncludedParentLabelsMap,
   type FilterRow,
@@ -6,11 +12,12 @@ import {
   type TolerancePresetKind,
 } from '../utils/filter-state.js';
 import type { WellOfSoulsUiState } from '../utils/item-history.js';
-import { SearchIcon } from './Icons.js';
+import { AlertTriangleIcon, SearchIcon, WellOrbIcon } from './Icons.js';
 import { WellOfSoulsPanel } from './WellOfSoulsPanel.js';
 
 interface ItemFilterCardProps {
   item: ParsedItem;
+  ranking?: ItemRankingResult;
   rows: FilterRow[];
   activeSelection: SelectionPresetKind | null;
   activeTolerance: TolerancePresetKind | null;
@@ -55,6 +62,7 @@ const TOLERANCE_PRESETS: Array<{ id: TolerancePresetKind; label: string; title: 
 
 export function ItemFilterCard({
   item,
+  ranking,
   rows,
   activeSelection,
   activeTolerance,
@@ -86,6 +94,7 @@ export function ItemFilterCard({
   const hasInteractiveControls = !item.isUnique && rows.some((r) => r.selectable);
   const hasModOrAffixSection =
     pseudoRows.length > 0 || modRows.length > 0 || affixRows.length > 0;
+  const affixBalance = ranking ? computeAffixBalance(item, ranking.rankedMods) : null;
 
   if (propRows.length === 0 && !hasModOrAffixSection) {
     return null;
@@ -190,7 +199,43 @@ export function ItemFilterCard({
       )}
 
       {hasModOrAffixSection && (
-        <div className="mods-list">
+        <>
+          {affixBalance && (
+            <>
+              <div className="affix-balance-bar" title={affixBalance.craftTooltip}>
+                <div className="affix-balance-sides">
+                  <span
+                    className={`affix-balance-side ${
+                      affixBalance.dominant === 'prefix' ? 'affix-balance-dominant' : ''
+                    }`}
+                  >
+                    Préfixes{' '}
+                    <span className="mono">{affixBalance.prefixes.totalScore.toFixed(1)}</span>{' '}
+                    <span className="affix-balance-count">
+                      ({affixBalance.prefixes.used}/{affixBalance.prefixes.max})
+                    </span>
+                  </span>
+                  <span className="affix-balance-sep" aria-hidden="true">
+                    |
+                  </span>
+                  <span
+                    className={`affix-balance-side ${
+                      affixBalance.dominant === 'suffix' ? 'affix-balance-dominant' : ''
+                    }`}
+                  >
+                    Suffixes{' '}
+                    <span className="mono">{affixBalance.suffixes.totalScore.toFixed(1)}</span>{' '}
+                    <span className="affix-balance-count">
+                      ({affixBalance.suffixes.used}/{affixBalance.suffixes.max})
+                    </span>
+                  </span>
+                </div>
+                <span className="affix-balance-note">{affixBalance.craftNote}</span>
+              </div>
+              <div className="poe-divider poe-divider-inset" />
+            </>
+          )}
+          <div className="mods-list">
           {pseudoRows.map((row) => (
             <ModFilterRow
               key={row.rowKey}
@@ -248,7 +293,8 @@ export function ItemFilterCard({
               onChangeBound={onChangeBound}
             />
           ))}
-        </div>
+          </div>
+        </>
       )}
 
       {hasInteractiveControls && (
@@ -330,6 +376,13 @@ function ModFilterRow({
   const includedTooltip = isIncluded
     ? `Déjà inclus dans : ${includedBadges!.map((b) => b.replace(/^→\s*/, '')).join(', ')} (pris en compte dans la recherche)`
     : undefined;
+  const showStrongConflict =
+    row.synergyKind === 'conflict' &&
+    row.synergyDelta !== undefined &&
+    row.synergyDelta <= -0.35;
+  const conflictTooltip = showStrongConflict
+    ? `${row.synergyReason || 'Hors-build'} (${row.synergyDelta!.toFixed(2)})`
+    : undefined;
 
   return (
     <div
@@ -376,6 +429,15 @@ function ModFilterRow({
         >
           {row.label}
         </span>
+        {showStrongConflict && (
+          <span
+            className="mod-synergy-indicator mod-synergy-conflict"
+            title={conflictTooltip}
+            aria-label={conflictTooltip}
+          >
+            <AlertTriangleIcon size={12} />
+          </span>
+        )}
       </div>
 
       {isIncluded && (
@@ -399,7 +461,14 @@ function ModFilterRow({
             onScanWellOfSouls();
           }}
         >
-          {wellScanning ? '⏳ Scan…' : '🔮 Scanner Well of Souls'}
+          {wellScanning ? (
+            'Scan…'
+          ) : (
+            <>
+              <WellOrbIcon size={12} />
+              <span>Scanner Well of Souls</span>
+            </>
+          )}
         </button>
       )}
 

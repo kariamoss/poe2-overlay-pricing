@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   type MetaWeights,
   type TradeIndexedOption,
@@ -6,6 +6,7 @@ import {
   type TradePriceOption,
   type TradeSearchStatus,
 } from '@poe2-pricecheck/core';
+import { getAutostartEnabled, setAutostartEnabled } from '../adapters/tauri-win32.js';
 import { BUNDLED_META_WEIGHTS } from '../services/meta-weights-bundle.js';
 import type { ReleaseCheckResult } from '../services/update-checker.js';
 import {
@@ -23,12 +24,14 @@ interface SettingsDrawerProps {
   leagues: TradeLeague[];
   activeMetaWeights: MetaWeights;
   appVersion: string;
+  autostartEnabled: boolean;
   releaseInfo?: ReleaseCheckResult | null | undefined;
   onRefreshRemoteWeights: (
     url: string,
   ) => Promise<{ ok: true; weights: MetaWeights } | { ok: false; error: string }>;
   onOpenReleaseUrl: (url: string) => void;
   onReopenOnboarding: () => void;
+  onAutostartChange: (enabled: boolean) => void;
   onSave: (next: UserSettings) => Promise<void>;
   onClose: () => void;
 }
@@ -53,10 +56,12 @@ export function SettingsDrawer({
   leagues,
   activeMetaWeights,
   appVersion,
+  autostartEnabled: initialAutostartEnabled,
   releaseInfo,
   onRefreshRemoteWeights,
   onOpenReleaseUrl,
   onReopenOnboarding,
+  onAutostartChange,
   onSave,
   onClose,
 }: SettingsDrawerProps) {
@@ -72,6 +77,8 @@ export function SettingsDrawer({
   const [autoEstimateWellChoice1, setAutoEstimateWellChoice1] = useState<boolean>(
     settings.autoEstimateWellChoice1,
   );
+  const [autostart, setAutostart] = useState<boolean>(initialAutostartEnabled);
+  const [autostartError, setAutostartError] = useState<string | null>(null);
   const [poeSessId, setPoeSessId] = useState<string>(settings.poeSessId ?? '');
   const [customWeights, setCustomWeights] = useState<MetaWeights | undefined>(
     settings.customMetaWeights,
@@ -87,6 +94,18 @@ export function SettingsDrawer({
   const [saving, setSaving] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    void getAutostartEnabled().then((enabled) => {
+      if (mounted) {
+        setAutostart(enabled);
+      }
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   const handleImportFile = (file: File) => {
     const reader = new FileReader();
@@ -145,7 +164,11 @@ export function SettingsDrawer({
 
   const handleSave = async () => {
     setSaving(true);
+    setAutostartError(null);
     try {
+      await setAutostartEnabled(autostart);
+      onAutostartChange(autostart);
+
       const next: UserSettings = {
         defaultPriceOption,
         defaultStatus,
@@ -171,6 +194,8 @@ export function SettingsDrawer({
       }
       await onSave(next);
       onClose();
+    } catch (err) {
+      setAutostartError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -340,6 +365,24 @@ export function SettingsDrawer({
               Estime automatiquement en 1 passe chaque choix ayant un poids méta ≥ 2.0 tant que
               la jauge rate-limit reste &lt; 60%. Les autres lignes gardent le bouton « Estimer ».
             </div>
+          </div>
+
+          <div className="setting-field">
+            <label className="setting-toggle-row" htmlFor="set-windows-autostart">
+              <input
+                id="set-windows-autostart"
+                type="checkbox"
+                checked={autostart}
+                onChange={(e) => setAutostart(e.target.checked)}
+              />
+              <span>Démarrer avec Windows (veille auto hors PoE2)</span>
+            </label>
+            <div className="setting-hint">
+              Lance l'overlay discrètement dans la barre des tâches au démarrage de Windows sans
+              droits administrateur. Tant que PoE2 est fermé, Alt+E est désactivé et aucune requête
+              réseau n'est envoyée.
+            </div>
+            {autostartError && <div className="weights-feedback feedback-err">{autostartError}</div>}
           </div>
 
           <div className="setting-field">

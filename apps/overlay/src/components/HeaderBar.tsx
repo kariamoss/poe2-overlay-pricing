@@ -1,16 +1,26 @@
 import type { ItemRarity, ParsedItem } from '@poe2-pricecheck/core';
-import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, PinIcon, SettingsIcon } from './Icons.js';
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  PinIcon,
+  RecombinatorIcon,
+  SettingsIcon,
+} from './Icons.js';
 
 interface HeaderBarProps {
   item: ParsedItem | undefined;
   isPinned: boolean;
   settingsOpen: boolean;
+  recombinatorOpen: boolean;
+  recombinatorTarget?: { displayName: string; partnerCount: number } | null | undefined;
   historyCount: number;
   historyIndex: number;
   prevItemName?: string | undefined;
   nextItemName?: string | undefined;
   onHistoryPrev: () => void;
   onHistoryNext: () => void;
+  onToggleRecombinator: () => void;
   onTogglePin: () => void;
   onToggleSettings: () => void;
   onClose: () => void;
@@ -68,12 +78,15 @@ export function HeaderBar({
   item,
   isPinned,
   settingsOpen,
+  recombinatorOpen,
+  recombinatorTarget,
   historyCount,
   historyIndex,
   prevItemName,
   nextItemName,
   onHistoryPrev,
   onHistoryNext,
+  onToggleRecombinator,
   onTogglePin,
   onToggleSettings,
   onClose,
@@ -170,6 +183,22 @@ export function HeaderBar({
               <ChevronRightIcon size={12} />
             </button>
           </div>
+        )}
+        {recombinatorTarget && (
+          <button
+            type="button"
+            className={`icon-btn icon-btn-recomb ${recombinatorOpen ? 'icon-btn-active' : ''}`}
+            onClick={onToggleRecombinator}
+            title={
+              recombinatorTarget.partnerCount > 1
+                ? `Recombiner avec ${recombinatorTarget.displayName} (+${recombinatorTarget.partnerCount - 1})`
+                : `Recombiner avec ${recombinatorTarget.displayName}`
+            }
+            aria-pressed={recombinatorOpen}
+            aria-label="Analyseur Recombinateur"
+          >
+            <RecombinatorIcon size={14} />
+          </button>
         )}
         <button
           type="button"

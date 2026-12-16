@@ -126,3 +126,42 @@ export function UploadIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function RecombinatorIcon(props: IconProps) {
+  return (
+    <svg {...baseProps(props.size ?? 14, props)}>
+      <path d="M9 3h6" />
+      <path d="M10 3v5.4l-4.6 7.8A2 2 0 0 0 7.1 19h9.8a2 2 0 0 0 1.7-2.8L14 8.4V3" />
+      <path d="M7.5 14.5h9" />
+    </svg>
+  );
+}
+
+export function AlertTriangleIcon(props: IconProps) {
+  return (
+    <svg {...baseProps(props.size ?? 12, props)}>
+      <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
+      <path d="M12 9v4" />
+      <path d="M12 17h.01" />
+    </svg>
+  );
+}
+
+export function EstimateCoinIcon(props: IconProps) {
+  return (
+    <svg {...baseProps(props.size ?? 12, props)}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5v9" />
+      <path d="M14.8 9.8c0-1.1-1.25-1.8-2.8-1.8s-2.8.7-2.8 1.8 1.25 1.7 2.8 2c1.55.3 2.8.9 2.8 2s-1.25 1.9-2.8 1.9-2.8-.8-2.8-1.9" />
+    </svg>
+  );
+}
+
+export function WellOrbIcon(props: IconProps) {
+  return (
+    <svg {...baseProps(props.size ?? 13, props)}>
+      <path d="M12 2.5 19.5 12 12 21.5 4.5 12Z" />
+      <circle cx="12" cy="12" r="2.2" />
+    </svg>
+  );
+}

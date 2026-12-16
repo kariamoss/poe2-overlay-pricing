@@ -1,9 +1,22 @@
+import { useEffect, useState } from 'react';
+
 interface OnboardingCardProps {
   appVersion: string;
-  onComplete: () => void;
+  initialAutostartEnabled: boolean;
+  onComplete: (enableAutostart: boolean) => void;
 }
 
-export function OnboardingCard({ appVersion, onComplete }: OnboardingCardProps) {
+export function OnboardingCard({
+  appVersion,
+  initialAutostartEnabled,
+  onComplete,
+}: OnboardingCardProps) {
+  const [enableAutostart, setEnableAutostart] = useState(initialAutostartEnabled);
+
+  useEffect(() => {
+    setEnableAutostart(initialAutostartEnabled);
+  }, [initialAutostartEnabled]);
+
   return (
     <section className="onboarding-card" aria-label="Guide de démarrage rapide">
       <div className="onboarding-top">
@@ -43,8 +56,22 @@ export function OnboardingCard({ appVersion, onComplete }: OnboardingCardProps) 
         </li>
       </ol>
 
+      <label className="onboarding-autostart-row" htmlFor="onboarding-autostart">
+        <input
+          id="onboarding-autostart"
+          type="checkbox"
+          checked={enableAutostart}
+          onChange={(e) => setEnableAutostart(e.target.checked)}
+        />
+        <span>Démarrer avec Windows (en veille tant que PoE2 n'est pas lancé)</span>
+      </label>
+
       <div className="onboarding-actions">
-        <button type="button" className="primary-btn onboarding-cta" onClick={onComplete}>
+        <button
+          type="button"
+          className="primary-btn onboarding-cta"
+          onClick={() => onComplete(enableAutostart)}
+        >
           C'est parti (masquer en arrière-plan)
         </button>
       </div>

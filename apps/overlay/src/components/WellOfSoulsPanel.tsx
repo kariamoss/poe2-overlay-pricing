@@ -1,5 +1,6 @@
 import type { WellOfSoulsOption } from '@poe2-pricecheck/core';
 import type { WellOfSoulsUiState } from '../utils/item-history.js';
+import { AlertTriangleIcon, EstimateCoinIcon, WellOrbIcon } from './Icons.js';
 
 interface WellOfSoulsPanelProps {
   state: WellOfSoulsUiState;
@@ -60,7 +61,10 @@ export function WellOfSoulsPanel({
   return (
     <div className="well-panel" role="region" aria-label="Analyseur Well of Souls">
       <div className="well-panel-header">
-        <span className="well-panel-title">🔮 {titleText}</span>
+        <span className="well-panel-title">
+          <WellOrbIcon size={13} />
+          <span>{titleText}</span>
+        </span>
         <span className="well-panel-slot-tag mono">
           {evalData.slotAffixType === 'prefix' ? 'Prefix' : 'Suffix'}
         </span>
@@ -157,7 +161,8 @@ export function WellOfSoulsPanel({
                               )}
                               {isLowReliability ? (
                                 <span className="well-price-hits well-price-hits-warn">
-                                  ⚠ {hitsLabel ?? 'faible'}
+                                  <AlertTriangleIcon size={11} />
+                                  <span>{hitsLabel ?? 'faible'}</span>
                                 </span>
                               ) : (
                                 hitsLabel && (
@@ -198,11 +203,16 @@ export function WellOfSoulsPanel({
                         }
                         onClick={() => onEstimateOption(opt)}
                       >
-                        {priceInfo?.stale
-                          ? '↻ Ré-estimer'
-                          : priceInfo?.status === 'error'
-                            ? '↻ Réessayer'
-                            : '💰 Estimer'}
+                        {priceInfo?.stale ? (
+                          '↻ Ré-estimer'
+                        ) : priceInfo?.status === 'error' ? (
+                          '↻ Réessayer'
+                        ) : (
+                          <>
+                            <EstimateCoinIcon size={12} />
+                            <span>Estimer</span>
+                          </>
+                        )}
                       </button>
                     )}
                   </div>
@@ -210,6 +220,18 @@ export function WellOfSoulsPanel({
 
                 <div className="well-choice-meta-row">
                   <div className="well-deltas">
+                    {Math.abs(opt.synergyDelta) >= 0.25 && (
+                      <span
+                        className={`well-synergy-badge ${
+                          opt.synergyKind === 'conflict' ? 'well-synergy-neg' : 'well-synergy-pos'
+                        }`}
+                        title={`${opt.synergyReason || (opt.synergyKind === 'conflict' ? 'Hors-build' : 'Synergie')} (${opt.synergyDelta >= 0 ? '+' : ''}${opt.synergyDelta.toFixed(2)})`}
+                      >
+                        {opt.synergyKind === 'conflict'
+                          ? `Hors-build ${opt.synergyDelta.toFixed(1)}`
+                          : `Synergie +${opt.synergyDelta.toFixed(1)}`}
+                      </span>
+                    )}
                     {opt.statDeltas.slice(0, 3).map((d) => (
                       <span key={d.key} className="well-delta-chip mono">
                         {d.formatted}
@@ -222,7 +244,7 @@ export function WellOfSoulsPanel({
 
                   <div
                     className="well-weight-box"
-                    title={`Poids méta ${opt.metaScore.toFixed(1)} · Tags : ${opt.tags.join(', ') || 'aucun'}`}
+                    title={`Poids méta ${opt.metaScore.toFixed(1)}${Math.abs(opt.synergyDelta) >= 0.05 ? ` · ${opt.synergyReason || 'Synergie'} (${opt.synergyDelta >= 0 ? '+' : ''}${opt.synergyDelta.toFixed(2)})` : ''} · Tags : ${opt.tags.join(', ') || 'aucun'}`}
                   >
                     <span className={`well-weight-badge well-weight-${tone} mono`}>
                       Poids {opt.metaScore.toFixed(1)}

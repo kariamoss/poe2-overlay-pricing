@@ -4,7 +4,12 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   RateLimitExceededError,
   TradeClientError,
+  checkRecombinatorCompatibility,
+  isRecombinatorItemEligible,
+  resolveExactBaseType,
   type MetaWeights,
+  type ParsedItem,
+  type RecombinatorComboEvaluation,
   type TradeIndexedOption,
   type TradePriceOption,
   type TradeRarityOption,
@@ -17,7 +22,9 @@ import {
   checkElevationMismatch,
   clearWellAnchor,
   copyTextToClipboard,
+  getAutostartEnabled,
   getOverlayVersion,
+  getStartupContext,
   hideAndRefocusGame,
   hideToTray,
   openExternalReleaseUrl,
@@ -25,14 +32,17 @@ import {
   positionOverlayForWell,
   resizeOverlayHeight,
   scanWellOfSouls,
+  setAutostartEnabled,
   setOnboardingActive,
   setPinned,
   showOnboardingCentered,
   type ElevationStatus,
   type ItemCapturedEvent,
+  type Poe2LifecycleEvent,
   type WellOfSoulsScanResult,
   type WindowRect,
 } from './adapters/tauri-win32.js';
+import { DeferredBootCoordinator } from './utils/startup-lifecycle.js';
 import { EstimateBanner } from './components/EstimateBanner.js';
 import { FooterBar, type FooterCacheState } from './components/FooterBar.js';
 import { HeaderBar } from './components/HeaderBar.js';
@@ -40,11 +50,16 @@ import { ItemFilterCard } from './components/ItemFilterCard.js';
 import { ListingInspector } from './components/ListingInspector.js';
 import { MarketListings } from './components/MarketListings.js';
 import { OnboardingCard } from './components/OnboardingCard.js';
+import {
+  RecombinatorPanel,
+  type RecombinatorItemSide,
+} from './components/RecombinatorPanel.js';
 import { SettingsDrawer } from './components/SettingsDrawer.js';
 import {
   pricecheckService,
   type PricecheckOutcome,
   type RateLimitSnapshot,
+  type RecombinatorComboEstimate,
   type WellOptionPriceEstimate,
 } from './services/pricecheck-service.js';
 import type { ReleaseCheckResult } from './services/update-checker.js';
@@ -54,6 +69,8 @@ import {
   applyTolerancePreset,
   buildFilterOverrides,
   buildInitialFilterRows,
+  formatAmountNumber,
+  formatShortCurrency,
   fuzzyPctToTolerancePreset,
   groupMarketListings,
   toggleFilterRow,
@@ -63,7 +80,10 @@ import {
   type TolerancePresetKind,
 } from './utils/filter-state.js';
 import {
+  computeItemFingerprint,
+  getHistoryEntryFingerprint,
   getHistoryItemDisplayName,
+  isSameHistoryItem,
   updateItemHistoryEntry,
   upsertItemHistory,
   type ItemHistoryEntry,
@@ -71,6 +91,40 @@ import {
 } from './utils/item-history.js';
 
 const BASE_OVERLAY_WIDTH = 520;
+
+function formatCachedPriceForRecombinator(outcome: PricecheckOutcome): {
+  displayPrice: string;
+  estimatedExalted?: number | undefined;
+} {
+  const est = outcome.estimate;
+  if (est?.hasEstimate && est.estimated) {
+    const raw = est.estimated.rawAmount ?? est.estimated.amount;
+    return {
+      displayPrice: `~${formatAmountNumber(raw, est.estimated.currency)} ${formatShortCurrency(est.estimated.currency)}`,
+      estimatedExalted: est.estimatedExalted,
+    };
+  }
+  if (est?.nativeFloorPrice) {
+    return {
+      displayPrice: `~${formatAmountNumber(est.nativeFloorPrice.amount, est.nativeFloorPrice.currency)} ${formatShortCurrency(est.nativeFloorPrice.currency)}`,
+      estimatedExalted: est.estimatedExalted,
+    };
+  }
+  return { displayPrice: '? ex' };
+}
+
+function buildRecombinatorSide(outcome: PricecheckOutcome): RecombinatorItemSide {
+  const cached = formatCachedPriceForRecombinator(outcome);
+  return {
+    rawText: outcome.item.rawText,
+    item: outcome.item,
+    displayName: getHistoryItemDisplayName(outcome.item),
+    baseType: resolveExactBaseType(outcome.item),
+    itemLevel: outcome.item.itemLevel,
+    displayPrice: cached.displayPrice,
+    estimatedExalted: cached.estimatedExalted,
+  };
+}
 
 function formatErrorMessage(err: unknown): { title: string; detail: string } {
   if (err instanceof RateLimitExceededError) {
@@ -117,7 +171,8 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [converterOpen, setConverterOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.1.1');
+  const [appVersion, setAppVersion] = useState('1.2.0');
+  const [autostartEnabled, setAutostartEnabledState] = useState(false);
   const [releaseInfo, setReleaseInfo] = useState<ReleaseCheckResult | null>(null);
 
   const [isPricing, setIsPricing] = useState(false);
@@ -148,6 +203,13 @@ export function App() {
   const [inspectedGroupKey, setInspectedGroupKey] = useState<string | null>(null);
   const [inspectedIndex, setInspectedIndex] = useState(0);
 
+  // Recombinator analyzer state (0 Trade2 calls on open)
+  const [recombinatorOpen, setRecombinatorOpen] = useState(false);
+  const [recombinatorPartnerRawText, setRecombinatorPartnerRawText] = useState('');
+  const [recombinatorEstimates, setRecombinatorEstimates] = useState<
+    Record<string, RecombinatorComboEstimate>
+  >({});
+
   const lastPoeHwndRef = useRef<number | null>(null);
   const lastCursorRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const lockedWellRectRef = useRef<WindowRect | null>(null);
@@ -158,6 +220,8 @@ export function App() {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const initialOnboardingCheckedRef = useRef(false);
+  const bootCoordinatorRef = useRef(new DeferredBootCoordinator());
+  const appVersionRef = useRef('1.2.0');
 
   const shellRef = useRef<HTMLDivElement | null>(null);
   const headerWrapRef = useRef<HTMLDivElement | null>(null);
@@ -229,11 +293,12 @@ export function App() {
       setWellOfSouls(entry.wellOfSouls ?? null);
       lockWellAnchor(entry.wellOfSouls?.wellPanelRect ?? null);
       setSettingsOpen(false);
+      setRecombinatorOpen(false);
     },
     [lockWellAnchor, syncOutcomeToControls],
   );
 
-  const runSync = useCallback(async (forceRefresh: boolean) => {
+  const runSync = useCallback(async (forceRefresh: boolean, skipOnboardingAutoShow = false) => {
     if (forceRefresh) {
       setConverterOpen(false);
     }
@@ -252,7 +317,7 @@ export function App() {
       setIndexed(snapshot.settings.defaultIndexed);
       setActiveFuzzyPct(snapshot.settings.defaultFuzzyPct);
 
-      if (!forceRefresh && !initialOnboardingCheckedRef.current) {
+      if (!forceRefresh && !skipOnboardingAutoShow && !initialOnboardingCheckedRef.current) {
         initialOnboardingCheckedRef.current = true;
         if (!snapshot.settings.hasCompletedOnboarding) {
           setOnboardingOpen(true);
@@ -265,7 +330,7 @@ export function App() {
       const formatted = formatErrorMessage(err);
       setCacheState({ status: 'error', message: formatted.detail });
 
-      if (!forceRefresh && !initialOnboardingCheckedRef.current) {
+      if (!forceRefresh && !skipOnboardingAutoShow && !initialOnboardingCheckedRef.current) {
         initialOnboardingCheckedRef.current = true;
         if (!pricecheckService.getSettings().hasCompletedOnboarding) {
           setOnboardingOpen(true);
@@ -393,6 +458,7 @@ export function App() {
       setSettingsOpen(false);
       setConverterOpen(false);
       setInspectedGroupKey(null);
+      setRecombinatorOpen(false);
       setWellOfSouls(null);
       lockWellAnchor(null);
       setIsPricing(true);
@@ -879,10 +945,17 @@ export function App() {
     void hideAndRefocusGame(lastPoeHwndRef.current);
   }, [lockWellAnchor, onboardingOpen, outcome]);
 
-  const handleCompleteOnboarding = useCallback(() => {
+  const handleCompleteOnboarding = useCallback((enableAutostart: boolean) => {
     setOnboardingOpen(false);
     void setOnboardingActive(false);
     void hideToTray();
+    void setAutostartEnabled(enableAutostart)
+      .then(() => {
+        setAutostartEnabledState(enableAutostart);
+      })
+      .catch(() => {
+        // Keep onboarding dismissal non-blocking if registry update fails
+      });
     void pricecheckService.markOnboardingCompleted().then((saved) => {
       setSettings(saved);
     });
@@ -892,6 +965,7 @@ export function App() {
     setSettingsOpen(false);
     setConverterOpen(false);
     setInspectedGroupKey(null);
+    setRecombinatorOpen(false);
     setOnboardingOpen(true);
     requestAnimationFrame(() => {
       void showOnboardingCentered();
@@ -1131,9 +1205,104 @@ export function App() {
 
   const handleInspectGroup = useCallback((group: PriceGroup) => {
     setConverterOpen(false);
+    setRecombinatorOpen(false);
     setInspectedGroupKey((prev) => (prev === group.key ? null : group.key));
     setInspectedIndex(0);
   }, []);
+
+  const recombinatorItemA = useMemo<RecombinatorItemSide | null>(() => {
+    if (!outcome || !isRecombinatorItemEligible(outcome.item).eligible) {
+      return null;
+    }
+    return buildRecombinatorSide(outcome);
+  }, [outcome]);
+
+  const recombinatorPartners = useMemo<RecombinatorItemSide[]>(() => {
+    if (!outcome || !recombinatorItemA) {
+      return [];
+    }
+    const currentFp = computeItemFingerprint(outcome.item);
+    const seenFps = new Set<string>([currentFp]);
+    const list: RecombinatorItemSide[] = [];
+
+    for (let idx = 0; idx < history.length; idx++) {
+      const entry = history[idx]!;
+      if (idx === historyIndex || isSameHistoryItem(entry.outcome.item, outcome.item)) {
+        continue;
+      }
+      const entryFp = getHistoryEntryFingerprint(entry);
+      if (seenFps.has(entryFp)) {
+        continue;
+      }
+      if (checkRecombinatorCompatibility(outcome.item, entry.outcome.item).compatible) {
+        seenFps.add(entryFp);
+        list.push(buildRecombinatorSide(entry.outcome));
+      }
+    }
+    return list;
+  }, [history, historyIndex, outcome, recombinatorItemA]);
+
+  const recombinatorTarget = useMemo(() => {
+    const firstPartner = recombinatorPartners[0];
+    if (!firstPartner) {
+      return null;
+    }
+    return {
+      displayName: firstPartner.displayName,
+      partnerCount: recombinatorPartners.length,
+    };
+  }, [recombinatorPartners]);
+
+  const handleToggleRecombinator = useCallback(() => {
+    if (recombinatorPartners.length === 0) {
+      return;
+    }
+    setConverterOpen(false);
+    setInspectedGroupKey(null);
+    setSettingsOpen(false);
+    setRecombinatorPartnerRawText((prev) =>
+      recombinatorPartners.some((p) => p.rawText === prev)
+        ? prev
+        : recombinatorPartners[0]!.rawText,
+    );
+    setRecombinatorOpen((prev) => !prev);
+  }, [recombinatorPartners]);
+
+  const handleEstimateRecombinatorCombo = useCallback(
+    async (
+      comboKey: string,
+      partnerItem: ParsedItem,
+      evaluation: RecombinatorComboEvaluation,
+    ) => {
+      if (!outcome || !evaluation.valid) {
+        return;
+      }
+      const reqId = requestIdRef.current;
+      setRecombinatorEstimates((prev) => ({
+        ...prev,
+        [comboKey]: { status: 'loading' },
+      }));
+      const res = await pricecheckService.estimateRecombinatorComboPrice({
+        itemA: outcome.item,
+        itemB: partnerItem,
+        evaluation,
+        params: {
+          status,
+          priceOption,
+          indexed,
+          fuzzyPct: 0.10,
+        },
+      });
+      setRecombinatorEstimates((prev) => ({
+        ...prev,
+        [comboKey]: res.result,
+      }));
+      if (requestIdRef.current === reqId) {
+        setRateLimit(res.rateLimit);
+      }
+    },
+    [indexed, outcome, priceOption, status],
+  );
 
   // Auto-fit overlay window height (and scaled width) to rendered content via ResizeObserver
   useLayoutEffect(() => {
@@ -1165,7 +1334,8 @@ export function App() {
           bodyInner.getBoundingClientRect().height +
           footerWrap.getBoundingClientRect().height;
 
-        const minDrawerHeight = settingsOpen ? 460 : inspectedGroup ? 410 : 320;
+        const minDrawerHeight =
+          settingsOpen || recombinatorOpen ? 500 : inspectedGroup ? 410 : 320;
         const desiredHeight = Math.ceil(Math.max(contentHeight, minDrawerHeight));
         const desiredWidth = Math.round(BASE_OVERLAY_WIDTH * settings.uiScale);
         void resizeOverlayHeight(desiredHeight, desiredWidth, lockedWellRectRef.current);
@@ -1185,6 +1355,7 @@ export function App() {
   }, [
     settings.uiScale,
     settingsOpen,
+    recombinatorOpen,
     inspectedGroup,
     onboardingOpen,
     outcome,
@@ -1193,29 +1364,6 @@ export function App() {
     wellOfSouls,
     lockedWellRect,
   ]);
-
-  // Boot: background cache load, UAC check, app version & silent GitHub Releases check
-  useEffect(() => {
-    void runSync(false);
-    void checkElevationMismatch()
-      .then((st) => setElevation(st))
-      .catch(() => {
-        // Ignore outside Tauri runtime
-      });
-    void getOverlayVersion().then((ver) => {
-      setAppVersion(ver);
-      void pricecheckService
-        .checkForUpdates(ver)
-        .then((res) => {
-          if (res) {
-            setReleaseInfo(res);
-          }
-        })
-        .catch(() => {
-          // Silent background update check
-        });
-    });
-  }, [runSync]);
 
   // Global keyboard shortcuts: Esc closes converter popover first (or overlay); Enter reruns search if dirty; Left/Right pages inspector
   useEffect(() => {
@@ -1226,11 +1374,15 @@ export function App() {
           setConverterOpen(false);
           return;
         }
+        if (recombinatorOpen) {
+          setRecombinatorOpen(false);
+          return;
+        }
         handleClose();
         return;
       }
 
-      if (inspectedGroup && !settingsOpen && !converterOpen) {
+      if (inspectedGroup && !settingsOpen && !converterOpen && !recombinatorOpen) {
         if (event.key === 'ArrowLeft') {
           event.preventDefault();
           setInspectedIndex((idx) => Math.max(0, idx - 1));
@@ -1247,6 +1399,7 @@ export function App() {
         event.key === 'Enter' &&
         !settingsOpen &&
         !converterOpen &&
+        !recombinatorOpen &&
         isDirty &&
         outcome &&
         !isPricing
@@ -1269,13 +1422,34 @@ export function App() {
     isDirty,
     isPricing,
     outcome,
+    recombinatorOpen,
     settingsOpen,
   ]);
 
-  // Tauri event listeners: item-captured & tray-sync-caches
+  // Boot & Tauri event listeners: item-captured, poe2-lifecycle, tray-open-settings & tray-sync-caches
   useEffect(() => {
     let active = true;
     const unlisteners: Array<() => void> = [];
+
+    const runStartupNetworkSideEffects = (version: string) => {
+      void checkElevationMismatch()
+        .then((st) => {
+          if (active) setElevation(st);
+        })
+        .catch(() => {
+          // Ignore outside Tauri runtime
+        });
+      void pricecheckService
+        .checkForUpdates(version)
+        .then((res) => {
+          if (active && res) {
+            setReleaseInfo(res);
+          }
+        })
+        .catch(() => {
+          // Silent background update check
+        });
+    };
 
     const bind = async () => {
       try {
@@ -1285,6 +1459,11 @@ export function App() {
           setElevation(payload.elevation);
           lastPoeHwndRef.current = payload.capture.poeHwnd;
           lastCursorRef.current = { x: payload.capture.cursorX, y: payload.capture.cursorY };
+
+          if (bootCoordinatorRef.current.onManualOpen().runInitialNetworkBoot) {
+            void runSync(false, true);
+            runStartupNetworkSideEffects(appVersionRef.current);
+          }
 
           setOnboardingOpen(false);
           void setOnboardingActive(false);
@@ -1317,9 +1496,49 @@ export function App() {
         });
         unlisteners.push(unlistenCapture);
 
+        const unlistenLifecycle = await listen<Poe2LifecycleEvent>('poe2-lifecycle', (event) => {
+          if (!active || !event.payload.running) return;
+          const decision = bootCoordinatorRef.current.onPoe2Active();
+          if (decision.runInitialNetworkBoot) {
+            void runSync(false);
+            runStartupNetworkSideEffects(appVersionRef.current);
+          } else if (decision.refreshIfStale) {
+            void pricecheckService
+              .refreshCachesIfStale()
+              .then((snapshot) => {
+                if (!active) return;
+                setCacheState({ status: 'ready', snapshot });
+                setActiveMetaWeights(snapshot.activeMetaWeights);
+                setRateLimit(snapshot.rateLimit);
+              })
+              .catch(() => {
+                // Silent stale refresh fallback
+              });
+            runStartupNetworkSideEffects(appVersionRef.current);
+          }
+        });
+        unlisteners.push(unlistenLifecycle);
+
+        const unlistenOpenSettings = await listen('tray-open-settings', () => {
+          if (!active) return;
+          if (bootCoordinatorRef.current.onManualOpen().runInitialNetworkBoot) {
+            void runSync(false, true);
+            runStartupNetworkSideEffects(appVersionRef.current);
+          }
+          setOnboardingOpen(false);
+          void setOnboardingActive(false);
+          setConverterOpen(false);
+          setInspectedGroupKey(null);
+          setRecombinatorOpen(false);
+          setSettingsOpen(true);
+        });
+        unlisteners.push(unlistenOpenSettings);
+
         const unlistenSync = await listen('tray-sync-caches', () => {
           if (!active) return;
+          bootCoordinatorRef.current.onManualOpen();
           void runSync(true);
+          runStartupNetworkSideEffects(appVersionRef.current);
         });
         unlisteners.push(unlistenSync);
       } catch {
@@ -1327,7 +1546,37 @@ export function App() {
       }
     };
 
-    void bind();
+    const boot = async () => {
+      await bind();
+      if (!active) return;
+
+      const [ver, localSettings, autostart, startupCtx] = await Promise.all([
+        getOverlayVersion(),
+        pricecheckService.loadSettingsOnly(),
+        getAutostartEnabled(),
+        getStartupContext(),
+      ]);
+      if (!active) return;
+
+      appVersionRef.current = ver;
+      setAppVersion(ver);
+      setSettings(localSettings);
+      setAutostartEnabledState(autostart);
+
+      const bootDecision = bootCoordinatorRef.current.onStartupContext(startupCtx);
+      if (!bootDecision.runNetworkBootNow) {
+        setCacheState({
+          status: 'loading',
+          message: 'En veille (en attente de PoE2)…',
+        });
+        return;
+      }
+
+      void runSync(false);
+      runStartupNetworkSideEffects(ver);
+    };
+
+    void boot();
 
     return () => {
       active = false;
@@ -1365,16 +1614,20 @@ export function App() {
             item={outcome?.item}
             isPinned={isPinned}
             settingsOpen={settingsOpen}
+            recombinatorOpen={recombinatorOpen}
+            recombinatorTarget={recombinatorTarget}
             historyCount={history.length}
             historyIndex={historyIndex}
             prevItemName={prevItemName}
             nextItemName={nextItemName}
             onHistoryPrev={() => handleNavigateHistory(historyIndex - 1)}
             onHistoryNext={() => handleNavigateHistory(historyIndex + 1)}
+            onToggleRecombinator={handleToggleRecombinator}
             onTogglePin={handleTogglePin}
             onToggleSettings={() => {
               setConverterOpen(false);
               setInspectedGroupKey(null);
+              setRecombinatorOpen(false);
               setSettingsOpen((prev) => !prev);
             }}
             onClose={handleClose}
@@ -1400,6 +1653,7 @@ export function App() {
             {onboardingOpen && (
               <OnboardingCard
                 appVersion={appVersion}
+                initialAutostartEnabled={autostartEnabled}
                 onComplete={handleCompleteOnboarding}
               />
             )}
@@ -1451,6 +1705,7 @@ export function App() {
 
                 <ItemFilterCard
                   item={outcome.item}
+                  ranking={outcome.ranking}
                   rows={filterRows}
                   activeSelection={activeSelection}
                   activeTolerance={activeTolerance}
@@ -1493,6 +1748,24 @@ export function App() {
             />
           )}
 
+          {recombinatorOpen &&
+            !settingsOpen &&
+            recombinatorItemA &&
+            recombinatorPartners.length > 0 && (
+              <RecombinatorPanel
+                itemA={recombinatorItemA}
+                partners={recombinatorPartners}
+                selectedPartnerRawText={recombinatorPartnerRawText}
+                estimatesByComboKey={recombinatorEstimates}
+                onSelectPartner={setRecombinatorPartnerRawText}
+                onEstimateCombo={(key, partnerItem, evaluation) =>
+                  void handleEstimateRecombinatorCombo(key, partnerItem, evaluation)
+                }
+                onOpenTrade={handleOpenTrade}
+                onClose={() => setRecombinatorOpen(false)}
+              />
+            )}
+
           {settingsOpen && (
             <SettingsDrawer
               settings={settings}
@@ -1500,10 +1773,12 @@ export function App() {
               leagues={availableLeagues}
               activeMetaWeights={activeMetaWeights}
               appVersion={appVersion}
+              autostartEnabled={autostartEnabled}
               releaseInfo={releaseInfo}
               onRefreshRemoteWeights={(url) => pricecheckService.refreshRemoteMetaWeights(url)}
               onOpenReleaseUrl={handleOpenReleaseUrl}
               onReopenOnboarding={handleReopenOnboarding}
+              onAutostartChange={setAutostartEnabledState}
               onSave={handleSaveSettings}
               onClose={() => setSettingsOpen(false)}
             />
