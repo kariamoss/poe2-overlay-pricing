@@ -443,7 +443,11 @@ export function isDirectCurrencyItem(item: ParsedItem): boolean {
   if (item.category === 'currency' || item.category.startsWith('currency.')) {
     return true;
   }
-  if (item.category === 'map.fragment') {
+  if (
+    item.category === 'map.fragment' ||
+    item.category === 'map.bosskey' ||
+    item.category === 'map.breachstone'
+  ) {
     return true;
   }
   if (item.rarity === 'Currency' && !item.category.startsWith('gem.')) {

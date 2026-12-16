@@ -39,9 +39,11 @@ export interface TradeListingItemDetails {
   corrupted: boolean;
   doubleCorrupted?: boolean;
   fractured: boolean;
+  desecrated?: boolean;
   mirrored?: boolean;
   sanctified?: boolean;
   unidentified?: boolean;
+  runeSockets?: number;
   properties: TradeListingItemProperty[];
   implicitMods: string[];
   enchantMods: string[];
@@ -550,6 +552,16 @@ function extractItemDetails(rawItem: Record<string, unknown>): TradeListingItemD
     craftedMods,
     runeMods,
   };
+
+  if (rawItem['desecrated'] === true || desecratedMods.length > 0) {
+    details.desecrated = true;
+  }
+
+  if (Array.isArray(rawItem['sockets'])) {
+    details.runeSockets = rawItem['sockets'].length;
+  } else if (runeMods.length > 0) {
+    details.runeSockets = runeMods.length;
+  }
 
   if (Object.keys(parsedExtMods.byCategory).length > 0) {
     details.extendedMods = parsedExtMods.byCategory;

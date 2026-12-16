@@ -358,6 +358,25 @@ Item Level: 79`,
       statMatcher,
     );
     expect(computeAffixBalance(waystoneItem, [])).toBeNull();
+
+    // Corrupted, Double Corrupted, and Mirrored Rare gear must return null (non-craftable)
+    const corruptedGloves = parsePoE2Item(
+      `${unbalancedGloves}\n--------\nCorrupted`,
+      statMatcher,
+    );
+    expect(computeAffixBalance(corruptedGloves, ranking.rankedMods)).toBeNull();
+
+    const doubleCorruptedGloves = parsePoE2Item(
+      `${unbalancedGloves}\n--------\nDouble Corrupted`,
+      statMatcher,
+    );
+    expect(computeAffixBalance(doubleCorruptedGloves, ranking.rankedMods)).toBeNull();
+
+    const mirroredGloves = parsePoE2Item(
+      `${unbalancedGloves}\n--------\nMirrored`,
+      statMatcher,
+    );
+    expect(computeAffixBalance(mirroredGloves, ranking.rankedMods)).toBeNull();
   });
 
   it('calibrates distinct-mod tag pair co-occurrences without counting a single multi-tag mod as a pair', () => {

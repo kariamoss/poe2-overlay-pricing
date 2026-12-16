@@ -54,6 +54,7 @@ export {
   DEFAULT_CURRENCY_RATES_TTL_MS,
   DEFAULT_FALLBACK_RATES_IN_EXALTED,
   DEFAULT_POE_NINJA_BASE_URL,
+  DEFAULT_POE_NINJA_EXCHANGE_TYPES,
   buildCurrencyAliasMap,
   convert,
   createCurrencyConverter,
@@ -177,6 +178,18 @@ export {
 } from './scoring/affix-summary.js';
 
 export {
+  compareListingMods,
+  extractComparableModValue,
+  formatShortMissingModLabel,
+  type ComparedListingMod,
+  type ComparedModBadge,
+  type ComparedModBadgeVariant,
+  type ListingModComparisonResult,
+  type MissingKeyModSummary,
+  type ModComparisonStatus,
+} from './scoring/listing-compare.js';
+
+export {
   rankItemMods,
   scoreMod,
   selectTopRanked,
@@ -285,6 +298,16 @@ export {
   type RecombinatorSuggestionRole,
   type RecombinatorTradeQueryConfig,
 } from './scoring/recombinator.js';
+
+export {
+  evaluateRitualFavour,
+  parseRitualTributeFromClipboard,
+  type RitualAffordability,
+  type RitualClipboardCost,
+  type RitualEvaluationInput,
+  type RitualEvaluationResult,
+  type RitualVerdict,
+} from './scoring/ritual.js';
 
 export {
   computeFreshnessWeight,

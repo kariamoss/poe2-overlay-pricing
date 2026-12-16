@@ -212,6 +212,7 @@ const ITEM_CLASS_TO_CATEGORY: Record<string, string> = {
   waystone: 'map.waystone',
   maps: 'map',
   'map fragments': 'map.fragment',
+  'misc map items': 'map.fragment',
   tablets: 'map.tablet',
   tablet: 'map.tablet',
   'precursor tablets': 'map.tablet',
@@ -225,6 +226,8 @@ const ITEM_CLASS_TO_CATEGORY: Record<string, string> = {
   'inscribed ultimatums': 'map.ultimatum',
   'ultimatum keys': 'map.ultimatum',
   'pinnacle keys': 'map.bosskey',
+  'pinnacle key': 'map.bosskey',
+  'vault keys': 'map.bosskey',
   breachstones: 'map.breachstone',
   'divination cards': 'card',
   'skill gems': 'gem.activegem',
@@ -366,6 +369,14 @@ export function normalizeItemCategory(itemClass: string, rarity: ItemRarity, typ
   if (/\blogbook\b/i.test(typeLine)) return 'map.logbook';
   if (/\btablet\b/i.test(typeLine)) return 'map.tablet';
   if (/\bbreachstone\b/i.test(typeLine)) return 'map.breachstone';
+  if (/\bomen\s+of\b/i.test(typeLine)) return 'currency.omen';
+  if (
+    /\b(?:an\s+audience\s+with\s+the\s+king|head\s+of\s+the\s+king|call\s+of\s+the\s+shadows|reliquary\s+key)\b/i.test(
+      typeLine,
+    )
+  ) {
+    return 'map.bosskey';
+  }
   if (rarity === 'Currency') {
     if (/\bomen\b/i.test(typeLine)) return 'currency.omen';
     if (/\bsoul core\b/i.test(typeLine)) return 'currency.soulcore';
@@ -597,11 +608,13 @@ function tryParsePropertiesSection(
       state.itemLevel = Number(/^Item Level:\s*(\d+)/i.exec(line)![1]);
       consumedMetadata = true;
     } else if (/^Stack Size:\s*/i.test(line)) {
-      const m = /Stack Size:\s*([\d,]+)\s*\/\s*([\d,]+)/i.exec(line);
+      const m = /Stack Size:\s*([\d,]+)(?:\s*\/\s*([\d,]+))?/i.exec(line);
       if (m) {
+        const current = Number(m[1]!.replace(/,/g, ''));
+        const max = m[2] ? Number(m[2].replace(/,/g, '')) : current;
         state.stackSize = {
-          current: Number(m[1]!.replace(/,/g, '')),
-          max: Number(m[2]!.replace(/,/g, '')),
+          current,
+          max,
         };
       }
       consumedMetadata = true;

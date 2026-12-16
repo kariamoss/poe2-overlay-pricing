@@ -46,6 +46,9 @@ function round1(value: number): number {
 
 function isCategoryEligibleForAffixBalance(item: ParsedItem): boolean {
   if (
+    item.states.corrupted ||
+    item.states.doubleCorrupted ||
+    item.states.mirrored ||
     item.isUnique ||
     item.rarity === 'Unique' ||
     item.rarity === 'Currency' ||
@@ -140,10 +143,10 @@ function buildCraftTooltip(
 }
 
 /**
- * Summarizes the prefix vs suffix value balance on Rare/Magic gear & jewels
+ * Summarizes the prefix vs suffix value balance on craftable Rare/Magic gear & jewels
  * (`explicit`, `fractured`, `desecrated`, `crafted`), returning `null` for
- * non-applicable categories (Uniques, Currency, Waystones, Tablets, Relics, Charms, etc.)
- * or when Prefix/Suffix side data is unavailable (plain Ctrl+C without Alt).
+ * Corrupted/Mirrored items, non-applicable categories (Uniques, Currency, Waystones,
+ * Tablets, Relics, Charms, etc.), or when Prefix/Suffix side data is unavailable (plain Ctrl+C without Alt).
  */
 export function computeAffixBalance(
   item: ParsedItem,

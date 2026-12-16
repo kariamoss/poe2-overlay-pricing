@@ -75,6 +75,16 @@ export class CurrencyConversionError extends Error {
 
 export const DEFAULT_POE_NINJA_BASE_URL = 'https://poe.ninja';
 export const DEFAULT_CURRENCY_RATES_TTL_MS = 60 * 60 * 1000;
+export const DEFAULT_POE_NINJA_EXCHANGE_TYPES = [
+  'Currency',
+  'Ritual',
+  'Fragments',
+  'Essences',
+  'Runes',
+  'Delirium',
+  'Breach',
+  'Abyss',
+] as const;
 export const DEFAULT_FALLBACK_RATES_IN_EXALTED: CurrencyRatesMap = {
   exalted: 1,
   divine: 150,
@@ -184,9 +194,11 @@ const CURRENCY_ALIASES: Record<string, string> = {
   "artificer's shard": 'artificers-shard',
 };
 
+const IGNORED_STATIC_ALIAS_CATEGORIES = new Set(['Waystones', 'UncutGems', 'LineageSupportGems', 'Misc']);
+
 /**
  * Build a currency alias lookup map combining built-in PoE2 aliases with
- * `/api/trade2/data/static` (`Currency` category) entries.
+ * `/api/trade2/data/static` (`Currency`, `Ritual`, `Fragments`, `Runes`, `Essences`, etc.) entries.
  */
 export function buildCurrencyAliasMap(
   staticData?: TradeStaticCategory[],
@@ -196,24 +208,44 @@ export function buildCurrencyAliasMap(
     return map;
   }
 
-  const currencyCat = staticData.find((cat) => cat.id === 'Currency');
-  if (!currencyCat) {
-    return map;
-  }
+  // Process `Currency` first so core IDs always take precedence, then all other exchange categories.
+  const orderedCategories = [
+    ...staticData.filter((cat) => cat.id === 'Currency'),
+    ...staticData.filter(
+      (cat) => cat.id !== 'Currency' && !IGNORED_STATIC_ALIAS_CATEGORIES.has(cat.id),
+    ),
+  ];
 
-  for (const entry of currencyCat.entries) {
-    if (!entry.id || entry.id === 'sep') {
-      continue;
-    }
-    const idLower = entry.id.trim().toLowerCase();
-    map[idLower] = entry.id;
-    if (entry.text && entry.text.trim().length > 0) {
-      const textLower = entry.text.trim().toLowerCase();
-      map[textLower] = entry.id;
-      map[textLower.replace(/'/g, '')] = entry.id;
+  for (const cat of orderedCategories) {
+    for (const entry of cat.entries) {
+      if (!entry.id || entry.id === 'sep') {
+        continue;
+      }
+      const idLower = entry.id.trim().toLowerCase();
+      if (map[idLower] === undefined) {
+        map[idLower] = entry.id;
+      }
+      if (entry.text && entry.text.trim().length > 0) {
+        const textLower = entry.text.trim().toLowerCase();
+        if (map[textLower] === undefined) {
+          map[textLower] = entry.id;
+        }
+        const noApostrophe = textLower.replace(/['’]/g, '');
+        if (map[noApostrophe] === undefined) {
+          map[noApostrophe] = entry.id;
+        }
+      }
     }
   }
   return map;
+}
+
+function toCurrencySlug(key: string): string | null {
+  const slug = key
+    .replace(/['’]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug && /^[a-z0-9-]+$/.test(slug) ? slug : null;
 }
 
 /**
@@ -228,13 +260,17 @@ export function normalizeCurrencyId(
     throw new CurrencyConversionError(`Unsupported currency "${input}"`);
   }
   const aliasMap = staticData ? buildCurrencyAliasMap(staticData) : CURRENCY_ALIASES;
-  const resolved = aliasMap[key] ?? aliasMap[key.replace(/'/g, '')];
+  const resolved = aliasMap[key] ?? aliasMap[key.replace(/['’]/g, '')];
   if (resolved) {
     return resolved;
   }
-  // Allow kebab-case / lowercase Trade2 IDs present in rates maps
+  // Allow kebab-case / lowercase Trade2 IDs or human names slugified to poe.ninja IDs
   if (/^[a-z0-9-]+$/.test(key)) {
     return key;
+  }
+  const slug = toCurrencySlug(key);
+  if (slug) {
+    return aliasMap[slug] ?? slug;
   }
   throw new CurrencyConversionError(`Unsupported currency "${input}"`);
 }
@@ -247,12 +283,16 @@ function tryNormalizeCurrencyId(
   if (!key) {
     return null;
   }
-  const resolved = aliasMap[key] ?? aliasMap[key.replace(/'/g, '')];
+  const resolved = aliasMap[key] ?? aliasMap[key.replace(/['’]/g, '')];
   if (resolved) {
     return resolved;
   }
   if (/^[a-z0-9-]+$/.test(key)) {
     return key;
+  }
+  const slug = toCurrencySlug(key);
+  if (slug) {
+    return aliasMap[slug] ?? slug;
   }
   return null;
 }
@@ -534,6 +574,52 @@ export function parsePoeNinjaAllCurrencyRates(
   return result as CurrencyRatesMap;
 }
 
+function parseSecondaryLinesUsingBaseDivine(
+  payload: unknown,
+  baseDivineInExalted: number,
+  staticData?: TradeStaticCategory[],
+): Record<string, number> | null {
+  if (
+    typeof payload !== 'object' ||
+    payload === null ||
+    !Number.isFinite(baseDivineInExalted) ||
+    baseDivineInExalted <= 0
+  ) {
+    return null;
+  }
+  const data = payload as PoeNinjaOverviewPayload;
+  if (!Array.isArray(data.lines)) {
+    return null;
+  }
+  const primaryRaw = typeof data.core?.primary === 'string' ? data.core.primary.trim().toLowerCase() : 'divine';
+  const primaryInExalted = primaryRaw === 'exalted' ? 1 : baseDivineInExalted;
+  const aliasMap = buildCurrencyAliasMap(staticData);
+  const result: Record<string, number> = {};
+
+  for (const line of data.lines) {
+    if (
+      typeof line !== 'object' ||
+      line === null ||
+      typeof line.id !== 'string' ||
+      typeof line.primaryValue !== 'number' ||
+      !Number.isFinite(line.primaryValue) ||
+      line.primaryValue <= 0
+    ) {
+      continue;
+    }
+    const valExalted = line.primaryValue * primaryInExalted;
+    const currency = tryNormalizeCurrencyId(line.id, aliasMap);
+    if (currency && result[currency] === undefined) {
+      result[currency] = valExalted;
+    }
+    const rawKey = line.id.trim().toLowerCase();
+    if (rawKey && result[rawKey] === undefined) {
+      result[rawKey] = valExalted;
+    }
+  }
+  return Object.keys(result).length > 0 ? result : null;
+}
+
 /**
  * Parse poe.ninja PoE2 exchange overview payload into core `exalted`/`divine`/`chaos` rates.
  * Returns `null` if the schema changed or required rates cannot be derived reliably.
@@ -555,6 +641,7 @@ export function parsePoeNinjaCurrencyOverview(
 interface CachedCurrencyData {
   ratesInExalted: Record<string, number>;
   sparklines?: Record<string, CurrencySparkline>;
+  exchangeTypes?: string[];
 }
 
 type StoredCurrencyCachePayload = Record<string, number> | CachedCurrencyData;
@@ -573,6 +660,9 @@ function unpackCachedCurrencyPayload(raw: StoredCurrencyCachePayload): CachedCur
     };
     if (typed.sparklines && typeof typed.sparklines === 'object') {
       result.sparklines = typed.sparklines;
+    }
+    if (Array.isArray(typed.exchangeTypes)) {
+      result.exchangeTypes = typed.exchangeTypes;
     }
     return result;
   }
@@ -656,7 +746,17 @@ export class CurrencyRatesLoader {
     const forceRefresh = options.forceRefresh ?? false;
     const staticData = options.staticData ?? this.staticData;
 
-    if (!forceRefresh && cachedRaw && cachedData && now - cachedRaw.fetchedAt < this.ttlMs) {
+    const hasExtendedExchangeTypes =
+      cachedData?.exchangeTypes?.includes('Ritual') === true &&
+      cachedData?.exchangeTypes?.includes('Fragments') === true;
+
+    if (
+      !forceRefresh &&
+      cachedRaw &&
+      cachedData &&
+      hasExtendedExchangeTypes &&
+      now - cachedRaw.fetchedAt < this.ttlMs
+    ) {
       return buildSnapshot(
         league,
         cachedData.ratesInExalted,
@@ -669,7 +769,7 @@ export class CurrencyRatesLoader {
 
     const url = `${this.baseUrl}/poe2/api/economy/exchange/current/overview?league=${encodeURIComponent(league)}&type=Currency`;
     const headers: Record<string, string> = {};
-    if (cachedRaw?.etag) {
+    if (cachedRaw?.etag && hasExtendedExchangeTypes) {
       headers['if-none-match'] = cachedRaw.etag;
     }
 
@@ -737,11 +837,61 @@ export class CurrencyRatesLoader {
       }
 
       const sparklines = parsePoeNinjaSparklines(parsed, staticData);
+      const mergedRates: Record<string, number> = { ...rates };
+      const mergedSparklines: Record<string, CurrencySparkline> = { ...sparklines };
+      const loadedTypes: string[] = ['Currency'];
+
+      // Enrich with Ritual (Omens), Fragments (An Audience with the King, Head of the King, Call of the Shadows),
+      // Essences, Runes, Delirium, Breach, Abyss in parallel (best-effort per category).
+      const secondaryTypes = DEFAULT_POE_NINJA_EXCHANGE_TYPES.filter((t) => t !== 'Currency');
+      const secondaryResults = await Promise.allSettled(
+        secondaryTypes.map(async (secType) => {
+          const secUrl = `${this.baseUrl}/poe2/api/economy/exchange/current/overview?league=${encodeURIComponent(league)}&type=${encodeURIComponent(secType)}`;
+          const secRes = await this.transport.request({
+            method: 'GET',
+            url: secUrl,
+            headers: {},
+          });
+          if (secRes.status < 200 || secRes.status >= 300) {
+            return null;
+          }
+          const secJson: unknown = JSON.parse(secRes.body);
+          return { secType, secJson };
+        }),
+      );
+
+      for (const res of secondaryResults) {
+        if (res.status !== 'fulfilled' || !res.value) {
+          continue;
+        }
+        const { secType, secJson } = res.value;
+        loadedTypes.push(secType);
+
+        const secRates =
+          parsePoeNinjaAllCurrencyRates(secJson, staticData) ??
+          parseSecondaryLinesUsingBaseDivine(secJson, rates.divine, staticData);
+        if (secRates) {
+          for (const [id, val] of Object.entries(secRates)) {
+            if (mergedRates[id] === undefined && Number.isFinite(val) && val > 0) {
+              mergedRates[id] = val;
+            }
+          }
+        }
+        const secSparks = parsePoeNinjaSparklines(secJson, staticData);
+        for (const [id, sp] of Object.entries(secSparks)) {
+          if (mergedSparklines[id] === undefined) {
+            mergedSparklines[id] = sp;
+          }
+        }
+      }
+
+      const finalRates = mergedRates as CurrencyRatesMap;
       const storedPayload: CachedCurrencyData = {
-        ratesInExalted: rates,
+        ratesInExalted: finalRates,
+        exchangeTypes: loadedTypes,
       };
-      if (Object.keys(sparklines).length > 0) {
-        storedPayload.sparklines = sparklines;
+      if (Object.keys(mergedSparklines).length > 0) {
+        storedPayload.sparklines = mergedSparklines;
       }
 
       const etag = response.headers['etag'];
@@ -754,7 +904,7 @@ export class CurrencyRatesLoader {
       }
       await this.cache.set(cacheKey, entry);
 
-      return buildSnapshot(league, rates, now, 'poe.ninja', undefined, sparklines);
+      return buildSnapshot(league, finalRates, now, 'poe.ninja', undefined, mergedSparklines);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       return this.fallback(league, cachedRaw, cachedData, now, reason);
