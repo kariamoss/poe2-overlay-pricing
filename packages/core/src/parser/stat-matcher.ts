@@ -540,6 +540,107 @@ export class StatMatcher {
   }
 
   /**
+   * Fuzzy fallback for OCR-scanned mod lines (such as Well of Souls choices) when exact regex matching fails.
+   * Replaces numeric tokens with `#` and ranks templates in `context` by Sørensen-Dice similarity + scope adjustment.
+   */
+  matchTextFuzzy(
+    rawText: string,
+    context: StatMatchContext,
+    minSimilarity = 0.72,
+  ): StatMatch | null {
+    const exact = this.matchText(rawText, context);
+    if (exact) {
+      return exact;
+    }
+
+    const cleaned = stripPoE2GlossaryMarkup(
+      rawText
+        .replace(/\r\n/g, '\n')
+        .split('\n')
+        .map((l) => stripTrailingModSuffixes(l).text.trim())
+        .filter((l) => l.length > 0)
+        .join(' '),
+    );
+    if (!cleaned) {
+      return null;
+    }
+
+    const extractedValues: ParsedStatValue[] = [];
+    const skeleton = cleaned
+      .replace(/(?<![a-zA-Z])[+-]?\d+(?:,\d{3})*(?:\.\d+)?(?![a-zA-Z])/g, (token) => {
+        const parsed = parseCapturedStatValue(token);
+        if (parsed) {
+          extractedValues.push(parsed);
+        }
+        return '#';
+      })
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+
+    const searchOrder = getCategorySearchOrder(context);
+    let best: {
+      template: CompiledStatTemplate;
+      score: number;
+      similarity: number;
+    } | null = null;
+
+    for (let catIdx = 0; catIdx < searchOrder.length; catIdx++) {
+      const cat = searchOrder[catIdx]!;
+      const templates = this.byCategory.get(cat);
+      if (!templates) {
+        continue;
+      }
+      const categoryPenalty = catIdx * 0.08;
+
+      for (const tpl of templates) {
+        if (tpl.placeholderCount !== extractedValues.length) {
+          continue;
+        }
+        const tplSkeleton = tpl.cleanTemplateText
+          .replace(/\r?\n/g, ' ')
+          .replace(/\+#/g, '#')
+          .replace(/\[[^|\]]+\|([^\]]+)\]/g, '$1')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .toLowerCase();
+
+        const normalizedInputSkeleton = skeleton.replace(/\+#/g, '#');
+        const similarity = diceSimilarity(tplSkeleton, normalizedInputSkeleton);
+        if (similarity < minSimilarity) {
+          continue;
+        }
+
+        const scopeAdj = computeScopeAdjustment(
+          tpl.scopeTag,
+          tpl.baseStatId,
+          context.itemCategory,
+        );
+        const totalScore = similarity + scopeAdj - categoryPenalty;
+        if (!best || totalScore > best.score) {
+          best = { template: tpl, score: totalScore, similarity };
+        }
+      }
+    }
+
+    if (!best) {
+      return null;
+    }
+
+    return {
+      statId: best.template.statId,
+      baseStatId: best.template.baseStatId,
+      alternativeStatIds: [best.template.statId],
+      category: best.template.category,
+      templateText: best.template.templateText,
+      values: extractedValues,
+      invertedSign: false,
+      matchConfidence: Math.min(1, Math.max(0, best.similarity)),
+      linesConsumed: 1,
+    };
+  }
+
+  /**
    * Match an array of lines from a single mod section, greedily grouping multi-line mods
    * (longest window first) before single-line fallback.
    */

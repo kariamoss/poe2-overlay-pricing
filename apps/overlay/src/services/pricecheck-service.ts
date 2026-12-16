@@ -9,6 +9,7 @@ import {
   buildTradeQuery,
   estimateDirectCurrencyPrice,
   estimatePrice,
+  evaluateWellOfSoulsOptions,
   parsePoE2Item,
   rankItemMods,
   runSearchLadder,
@@ -29,7 +30,10 @@ import {
   type TradePriceOption,
   type TradeRarityOption,
   type TradeSearchStatus,
+  type WellOfSoulsEvaluation,
+  type WellOfSoulsOption,
 } from '@poe2-pricecheck/core';
+import { formatAmountNumber, formatShortCurrency } from '../utils/filter-state.js';
 import { TauriCacheStorage } from '../adapters/tauri-cache.js';
 import { TauriHttpTransport } from '../adapters/tauri-http.js';
 import { BUNDLED_META_WEIGHTS } from './meta-weights-bundle.js';
@@ -90,6 +94,17 @@ export interface SearchErrorInfo {
   detail: string;
   isRateLimit: boolean;
   retryAfterSeconds?: number;
+}
+
+export interface WellOptionPriceEstimate {
+  status: 'idle' | 'loading' | 'done' | 'error';
+  estimate?: PriceEstimate;
+  estimatedExalted?: number;
+  displayPrice?: string;
+  deltaExalted?: number;
+  deltaFormatted?: string;
+  tradeUrl?: string;
+  error?: string;
 }
 
 export interface PricecheckOutcome {
@@ -526,6 +541,114 @@ export class OverlayPricecheckService {
 
   rerankItem(item: ParsedItem): ItemRankingResult {
     return rankItemMods(item, { metaWeights: this.getActiveMetaWeights() });
+  }
+
+  evaluateWellOfSouls(item: ParsedItem, rawLines: string[]): WellOfSoulsEvaluation | null {
+    if (!this.statMatcher) {
+      return null;
+    }
+    return evaluateWellOfSoulsOptions(item, rawLines, this.statMatcher, this.getActiveMetaWeights());
+  }
+
+  async estimateWellOptionPrice(
+    option: WellOfSoulsOption,
+    params: InteractiveSearchParams = {},
+    baseEstimatedExalted?: number,
+  ): Promise<{ result: WellOptionPriceEstimate; rateLimit: RateLimitSnapshot }> {
+    if (!this.tradeData || !this.statMatcher || !this.rates) {
+      await this.initialize(false);
+    }
+
+    const tradeData = this.tradeData;
+    const rates = this.rates;
+    if (!tradeData || !rates) {
+      throw new Error('Les caches Trade2 ne sont pas encore initialisés.');
+    }
+
+    const status: TradeSearchStatus = params.status ?? this.settings.defaultStatus;
+    const priceOption: TradePriceOption = params.priceOption ?? this.settings.defaultPriceOption;
+    const indexed: TradeIndexedOption = params.indexed ?? this.settings.defaultIndexed;
+    const fuzzyPct = params.fuzzyPct ?? this.settings.defaultFuzzyPct;
+
+    const queryOptions: BuildTradeQueryOptions = {
+      status,
+      priceOption,
+      indexed,
+      fuzzyPct,
+      tradeStats: tradeData.stats,
+      tradeItems: tradeData.items,
+    };
+
+    try {
+      const ladder = await runSearchLadder({
+        item: option.simulatedItem,
+        ranking: option.simulatedRanking,
+        league: this.activeLeague,
+        client: this.tradeClient,
+        queryOptions,
+      });
+
+      const estimate = estimatePrice(ladder.listings, rates, {
+        item: option.simulatedItem,
+        status: ladder.status,
+        totalHits: ladder.totalHits,
+        ladderStep: ladder.ladderStep,
+        appliedFilters: ladder.appliedFilters,
+        ranking: option.simulatedRanking,
+        staticData: tradeData.static,
+      });
+
+      let displayPrice = 'Aucun comparable';
+      if (estimate.hasEstimate && estimate.estimated) {
+        const raw = estimate.estimated.rawAmount ?? estimate.estimated.amount;
+        displayPrice = `~${formatAmountNumber(raw, estimate.estimated.currency)} ${formatShortCurrency(estimate.estimated.currency)}`;
+      } else if (estimate.nativeFloorPrice) {
+        displayPrice = `~${formatAmountNumber(estimate.nativeFloorPrice.amount, estimate.nativeFloorPrice.currency)} ${formatShortCurrency(estimate.nativeFloorPrice.currency)}`;
+      }
+
+      let deltaExalted: number | undefined;
+      let deltaFormatted: string | undefined;
+      if (
+        estimate.hasEstimate &&
+        estimate.estimatedExalted !== undefined &&
+        baseEstimatedExalted !== undefined &&
+        Number.isFinite(baseEstimatedExalted)
+      ) {
+        deltaExalted = estimate.estimatedExalted - baseEstimatedExalted;
+        const absDelta = Math.abs(deltaExalted);
+        const sign = deltaExalted >= 0 ? '+' : '-';
+        if (absDelta < 0.05) {
+          deltaFormatted = '(=)';
+        } else {
+          deltaFormatted = `(${sign}${formatAmountNumber(absDelta, 'exalted')} ex)`;
+        }
+      }
+
+      const result: WellOptionPriceEstimate = {
+        status: 'done',
+        estimate,
+        displayPrice,
+        ...(estimate.estimatedExalted !== undefined
+          ? { estimatedExalted: estimate.estimatedExalted }
+          : {}),
+        ...(deltaExalted !== undefined ? { deltaExalted } : {}),
+        ...(deltaFormatted !== undefined ? { deltaFormatted } : {}),
+        ...(ladder.tradeUrl ? { tradeUrl: ladder.tradeUrl } : {}),
+      };
+
+      return { result, rateLimit: this.getRateLimitSnapshot() };
+    } catch (err) {
+      const info = formatTradeSearchError(err);
+      return {
+        result: {
+          status: 'error',
+          error: info.title,
+        },
+        rateLimit: this.getRateLimitSnapshot(),
+      };
+    } finally {
+      await this.persistRateLimitState();
+    }
   }
 
   async priceItem(

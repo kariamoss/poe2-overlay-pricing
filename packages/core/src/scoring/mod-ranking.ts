@@ -180,7 +180,7 @@ function resolveStatOverride(
   return { score: 0 };
 }
 
-function scoreMod(
+export function scoreMod(
   mod: ParsedMod,
   categoryTagWeights: Record<string, number>,
   statOverrides: Record<string, number>,

@@ -1,5 +1,6 @@
 pub mod http;
 pub mod storage;
+pub mod well_of_souls;
 pub mod win32;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +24,8 @@ const MAX_OVERLAY_HEIGHT_RATIO: f64 = 0.85;
 pub struct OverlayState {
     pub last_shown_at: Mutex<Option<Instant>>,
     pub last_poe_hwnd: Mutex<Option<isize>>,
+    pub pending_well_scan: Mutex<Option<well_of_souls::PendingWellScan>>,
+    pub active_well_panel_rect: Mutex<Option<win32::WindowRect>>,
     pub is_capturing: AtomicBool,
     pub is_pinned: AtomicBool,
     pub is_onboarding: AtomicBool,
@@ -34,6 +37,8 @@ impl Default for OverlayState {
         Self {
             last_shown_at: Mutex::new(None),
             last_poe_hwnd: Mutex::new(None),
+            pending_well_scan: Mutex::new(None),
+            active_well_panel_rect: Mutex::new(None),
             is_capturing: AtomicBool::new(false),
             is_pinned: AtomicBool::new(false),
             is_onboarding: AtomicBool::new(false),
@@ -96,12 +101,39 @@ fn show_overlay_near(
     let _ = window.set_focus();
 }
 
+fn show_overlay_for_well(
+    app: &AppHandle,
+    well_panel_rect: win32::WindowRect,
+    game_rect: Option<win32::WindowRect>,
+    poe_hwnd: Option<isize>,
+) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+
+    let state = app.state::<OverlayState>();
+    if let Ok(mut guard) = state.last_poe_hwnd.lock() {
+        *guard = poe_hwnd;
+    }
+    if let Ok(mut guard) = state.last_shown_at.lock() {
+        *guard = Some(Instant::now());
+    }
+
+    apply_well_overlay_position(app, well_panel_rect, game_rect);
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
 fn hide_overlay_internal(app: &AppHandle, explicit_hwnd: Option<isize>, allow_refocus: bool) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }
 
     let state = app.state::<OverlayState>();
+    if let Ok(mut guard) = state.active_well_panel_rect.lock() {
+        *guard = None;
+    }
     let target_hwnd = explicit_hwnd.or_else(|| {
         state
             .last_poe_hwnd
@@ -245,13 +277,24 @@ fn hide_to_tray(app: AppHandle) {
 }
 
 #[tauri::command]
-fn resize_overlay_height(app: AppHandle, height: f64, width: Option<f64>) {
+fn resize_overlay_height(
+    app: AppHandle,
+    height: f64,
+    width: Option<f64>,
+    well_panel_rect: Option<win32::WindowRect>,
+) {
     if !height.is_finite() || height <= 0.0 {
         return;
     }
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
+
+    if let Some(rect) = well_panel_rect {
+        if let Ok(mut guard) = app.state::<OverlayState>().active_well_panel_rect.lock() {
+            *guard = Some(rect);
+        }
+    }
 
     let scale = window.scale_factor().unwrap_or(1.0);
     let current_pos = window
@@ -298,16 +341,33 @@ fn resize_overlay_height(app: AppHandle, height: f64, width: Option<f64>) {
     }
 
     if let Some(bounds) = monitor_rect {
-        let (clamped_x, clamped_y) = win32::clamp_overlay_position_to_bounds(
-            current_pos.x,
-            current_pos.y,
-            new_w_phys,
-            new_h_phys,
-            bounds,
-        );
-        if (clamped_x - current_pos.x).abs() >= 1 || (clamped_y - current_pos.y).abs() >= 1 {
+        let active_well_rect = well_panel_rect.or_else(|| {
+            app.state::<OverlayState>()
+                .active_well_panel_rect
+                .lock()
+                .ok()
+                .and_then(|g| *g)
+        });
+        let (target_x, target_y) = if let Some(well_rect) = active_well_rect {
+            well_of_souls::compute_well_overlay_position(
+                well_rect,
+                new_w_phys,
+                new_h_phys,
+                None,
+                Some(bounds),
+            )
+        } else {
+            win32::clamp_overlay_position_to_bounds(
+                current_pos.x,
+                current_pos.y,
+                new_w_phys,
+                new_h_phys,
+                bounds,
+            )
+        };
+        if (target_x - current_pos.x).abs() >= 1 || (target_y - current_pos.y).abs() >= 1 {
             let _ = window.set_position(Position::Physical(PhysicalPosition::new(
-                clamped_x, clamped_y,
+                target_x, target_y,
             )));
         }
     }
@@ -323,6 +383,313 @@ fn suppress_refocus_once(state: State<'_, OverlayState>) {
     state
         .suppress_next_focus_refocus
         .store(true, Ordering::SeqCst);
+}
+
+fn apply_well_overlay_position(
+    app: &AppHandle,
+    well_panel_rect: win32::WindowRect,
+    game_rect: Option<win32::WindowRect>,
+) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+
+    if let Ok(mut guard) = app.state::<OverlayState>().active_well_panel_rect.lock() {
+        *guard = Some(well_panel_rect);
+    }
+
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let (overlay_w, overlay_h) = match window.outer_size() {
+        Ok(size) if size.width > 0 && size.height > 0 => (size.width as i32, size.height as i32),
+        _ => (
+            (DEFAULT_OVERLAY_WIDTH as f64 * scale).round() as i32,
+            (DEFAULT_OVERLAY_HEIGHT as f64 * scale).round() as i32,
+        ),
+    };
+
+    let resolved_game_rect = game_rect.or_else(|| {
+        let preferred_hwnd = app
+            .state::<OverlayState>()
+            .last_poe_hwnd
+            .lock()
+            .ok()
+            .and_then(|g| *g);
+        win32::find_poe2_window_info(preferred_hwnd).map(|i| i.game_rect)
+    });
+    let center_x = (well_panel_rect.left + well_panel_rect.right) / 2;
+    let center_y = (well_panel_rect.top + well_panel_rect.bottom) / 2;
+    let monitor_rect = win32::get_monitor_work_area(center_x, center_y);
+
+    let (x, y) = well_of_souls::compute_well_overlay_position(
+        well_panel_rect,
+        overlay_w,
+        overlay_h,
+        resolved_game_rect,
+        monitor_rect,
+    );
+
+    eprintln!(
+        "[WellOfSouls] Positionnement overlay: well=({},{},{},{}), overlay=({},{} {}x{})",
+        well_panel_rect.left,
+        well_panel_rect.top,
+        well_panel_rect.right,
+        well_panel_rect.bottom,
+        x,
+        y,
+        overlay_w,
+        overlay_h
+    );
+    let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+}
+
+#[tauri::command]
+fn position_overlay_for_well(app: AppHandle, well_panel_rect: win32::WindowRect) {
+    apply_well_overlay_position(&app, well_panel_rect, None);
+}
+
+#[tauri::command]
+fn clear_well_anchor(state: State<'_, OverlayState>) {
+    if let Ok(mut guard) = state.active_well_panel_rect.lock() {
+        *guard = None;
+    }
+}
+
+#[tauri::command]
+async fn scan_well_of_souls(
+    app: AppHandle,
+    cursor_x: i32,
+    cursor_y: i32,
+    force_scan: bool,
+) -> Result<well_of_souls::WellOfSoulsScanResult, String> {
+    let preferred_hwnd = app
+        .state::<OverlayState>()
+        .last_poe_hwnd
+        .lock()
+        .ok()
+        .and_then(|g| *g);
+
+    let Some(poe_info) = win32::find_poe2_window_info(preferred_hwnd) else {
+        let reason = "Fenêtre Path of Exile 2 introuvable.".to_string();
+        eprintln!("[WellOfSouls] Scan ignoré: {reason}");
+        return Ok(well_of_souls::WellOfSoulsScanResult {
+            detected: false,
+            mod_lines: Vec::new(),
+            well_panel_rect: None,
+            hud_viewport: None,
+            raw_ocr_lines: Vec::new(),
+            reason: Some(reason),
+        });
+    };
+
+    let game_rect = poe_info.game_rect;
+    let hud_viewport = if force_scan {
+        well_of_souls::compute_hud_viewport(game_rect)
+    } else {
+        well_of_souls::compute_hud_viewport_for_cursor(game_rect, cursor_x, cursor_y)
+    };
+
+    if !force_scan && !well_of_souls::is_near_well_item_slot(hud_viewport, cursor_x, cursor_y) {
+        let reason = format!(
+            "Curseur ({cursor_x},{cursor_y}) hors de la zone slot Well of Souls (HUD {}x{} @ {},{}).",
+            hud_viewport.width(),
+            hud_viewport.height(),
+            hud_viewport.left,
+            hud_viewport.top
+        );
+        eprintln!("[WellOfSouls] Scan ignoré: {reason}");
+        return Ok(well_of_souls::WellOfSoulsScanResult {
+            detected: false,
+            mod_lines: Vec::new(),
+            well_panel_rect: None,
+            hud_viewport: Some(hud_viewport),
+            raw_ocr_lines: Vec::new(),
+            reason: Some(reason),
+        });
+    }
+
+    let well_panel_rect = well_of_souls::compute_well_panel_rect(hud_viewport);
+
+    // Return fresh pre-overlay scan computed during Alt+E before the overlay was shown.
+    let pending_scan = if !force_scan {
+        app.state::<OverlayState>()
+            .pending_well_scan
+            .lock()
+            .ok()
+            .and_then(|mut guard| {
+                let pending = guard.take()?;
+                if pending.captured_at.elapsed().as_millis() <= 2500
+                    && pending.well_panel_rect == well_panel_rect
+                {
+                    Some(pending.result)
+                } else {
+                    None
+                }
+            })
+    } else {
+        if let Ok(mut guard) = app.state::<OverlayState>().pending_well_scan.lock() {
+            *guard = None;
+        }
+        None
+    };
+
+    if let Some(pre_result) = pending_scan {
+        if pre_result.detected {
+            let app_clone = app.clone();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let _ = app.run_on_main_thread(move || {
+                apply_well_overlay_position(&app_clone, well_panel_rect, Some(game_rect));
+                let _ = tx.send(());
+            });
+            let _ = rx.await;
+        }
+        eprintln!(
+            "[WellOfSouls] Pre-scan consommé: wellPanelRect=({},{},{},{}), detected={}, choices={}, raw_lines={}",
+            well_panel_rect.left,
+            well_panel_rect.top,
+            well_panel_rect.right,
+            well_panel_rect.bottom,
+            pre_result.detected,
+            pre_result.mod_lines.len(),
+            pre_result.raw_ocr_lines.len(),
+        );
+        return Ok(pre_result);
+    }
+
+    // Check overlay visibility via Win32 IsWindowVisible (with Tauri fallback).
+    let window_opt = app.get_webview_window("main");
+    let overlay_hwnd_raw = {
+        #[cfg(windows)]
+        {
+            window_opt
+                .as_ref()
+                .and_then(|w| w.hwnd().ok())
+                .map(|h| h.0 as isize)
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    };
+    let overlay_was_visible = overlay_hwnd_raw
+        .map(win32::is_window_visible_raw)
+        .unwrap_or(false)
+        || window_opt
+            .as_ref()
+            .is_some_and(|w| w.is_visible().unwrap_or(false));
+    let prev_pos = if overlay_was_visible {
+        window_opt.as_ref().and_then(|w| w.outer_position().ok())
+    } else {
+        None
+    };
+
+    eprintln!(
+        "[WellOfSouls] Scan: force_scan={force_scan}, overlay_was_visible={overlay_was_visible}, wellPanelRect=({},{},{},{})",
+        well_panel_rect.left,
+        well_panel_rect.top,
+        well_panel_rect.right,
+        well_panel_rect.bottom,
+    );
+
+    if overlay_was_visible {
+        let app_clone = app.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = app.run_on_main_thread(move || {
+            app_clone
+                .state::<OverlayState>()
+                .suppress_next_focus_refocus
+                .store(true, Ordering::SeqCst);
+            apply_well_overlay_position(&app_clone, well_panel_rect, Some(game_rect));
+            if let Some(win) = app_clone.get_webview_window("main") {
+                let _ = win.hide();
+            }
+            if let Some(hwnd) = overlay_hwnd_raw {
+                win32::hide_window_raw(hwnd);
+            }
+            let _ = tx.send(());
+        });
+        let _ = rx.await;
+
+        // Release UI thread while DWM finishes recompositing the desktop without the overlay
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let _ = tauri::async_runtime::spawn_blocking(win32::flush_dwm_twice).await;
+    }
+
+    let capture_res = tauri::async_runtime::spawn_blocking(move || {
+        well_of_souls::capture_screen_rect_bgra(well_panel_rect)
+    })
+    .await
+    .map_err(|e| format!("Capture Well of Souls paniquée: {e}"))?;
+
+    // Immediately re-show the overlay at wellPanelRect.right + 14px BEFORE OCR runs
+    if overlay_was_visible {
+        let app_clone = app.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = app.run_on_main_thread(move || {
+            apply_well_overlay_position(&app_clone, well_panel_rect, Some(game_rect));
+            if let Ok(mut guard) = app_clone.state::<OverlayState>().last_shown_at.lock() {
+                *guard = Some(Instant::now());
+            }
+            if let Some(win) = app_clone.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+            app_clone
+                .state::<OverlayState>()
+                .suppress_next_focus_refocus
+                .store(false, Ordering::SeqCst);
+            let _ = tx.send(());
+        });
+        let _ = rx.await;
+    }
+
+    let bmp = capture_res?;
+    let ocr_lines = tauri::async_runtime::spawn_blocking(move || {
+        well_of_souls::ocr_bgra_bitmap(&bmp)
+    })
+    .await
+    .map_err(|e| format!("OCR Windows paniqué: {e}"))??;
+
+    let result = well_of_souls::extract_well_of_souls_from_ocr_lines(
+        &ocr_lines,
+        well_panel_rect,
+        hud_viewport,
+    );
+    if !result.detected {
+        let app_clone = app.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = app.run_on_main_thread(move || {
+            if let Ok(mut guard) = app_clone.state::<OverlayState>().active_well_panel_rect.lock() {
+                *guard = None;
+            }
+            if !force_scan {
+                if let (Some(win), Some(pos)) = (app_clone.get_webview_window("main"), prev_pos) {
+                    let _ = win.set_position(Position::Physical(pos));
+                }
+            }
+            let _ = tx.send(());
+        });
+        let _ = rx.await;
+    }
+
+    eprintln!(
+        "[WellOfSouls] OCR overlay_was_visible={overlay_was_visible} force_scan={force_scan} wellPanelRect=({},{},{},{}) detected={} choices={} raw_lines={} reason={}",
+        well_panel_rect.left,
+        well_panel_rect.top,
+        well_panel_rect.right,
+        well_panel_rect.bottom,
+        result.detected,
+        result.mod_lines.len(),
+        result.raw_ocr_lines.len(),
+        result.reason.as_deref().unwrap_or("ok")
+    );
+    for line in &result.raw_ocr_lines {
+        eprintln!(
+            "[WellOfSouls]   y={:.3} x={:.3} {:?}",
+            line.y_ratio, line.x_ratio, line.text
+        );
+    }
+
+    Ok(result)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -384,15 +751,21 @@ pub fn run() {
 
                         if should_capture {
                             // Close/hide any currently open overlay first so PoE2 underneath receives
-                            // hover/focus cleanly and the previous overlay is replaced by the new item.
+                            // hover/focus cleanly and DWM clears the previous overlay before any capture.
                             if overlay_is_active {
-                                if let Some(ref w) = overlay_win {
-                                    app_handle
+                                let app_clone = app_handle.clone();
+                                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                                let _ = app_handle.run_on_main_thread(move || {
+                                    app_clone
                                         .state::<OverlayState>()
                                         .suppress_next_focus_refocus
                                         .store(true, Ordering::SeqCst);
-                                    let _ = w.hide();
-                                }
+                                    if let Some(w) = app_clone.get_webview_window("main") {
+                                        let _ = w.hide();
+                                    }
+                                    let _ = tx.send(());
+                                });
+                                let _ = rx.recv_timeout(std::time::Duration::from_millis(120));
                             }
 
                             if !poe_is_foreground {
@@ -412,31 +785,123 @@ pub fn run() {
                                     std::thread::sleep(std::time::Duration::from_millis(45));
                                 }
                             } else if overlay_is_active {
-                                std::thread::sleep(std::time::Duration::from_millis(25));
+                                std::thread::sleep(std::time::Duration::from_millis(45));
                             }
 
                             if overlay_is_active {
+                                win32::flush_dwm_twice();
                                 app_handle
                                     .state::<OverlayState>()
                                     .suppress_next_focus_refocus
                                     .store(false, Ordering::SeqCst);
                             }
 
+                            if let Ok(mut guard) = app_handle
+                                .state::<OverlayState>()
+                                .active_well_panel_rect
+                                .lock()
+                            {
+                                *guard = None;
+                            }
+                            if let Ok(mut guard) = app_handle
+                                .state::<OverlayState>()
+                                .pending_well_scan
+                                .lock()
+                            {
+                                *guard = None;
+                            }
+
                             let capture = win32::capture_item_text();
                             let elevation = win32::check_elevation_mismatch();
+
+                            // Pre-capture & OCR Well of Souls BEFORE showing the overlay,
+                            // so if "WELL OF SOULS" is detected, the overlay opens directly at
+                            // wellPanelRect.right + 14px without ever overlapping the Well panel.
+                            let mut detected_well_rect: Option<win32::WindowRect> = None;
+                            if capture.ok {
+                                if let Some(game_rect) = capture.game_rect {
+                                    if well_of_souls::should_pre_capture_well(
+                                        game_rect,
+                                        capture.cursor_x,
+                                        capture.cursor_y,
+                                        &capture.raw_text,
+                                    ) {
+                                        if overlay_is_active {
+                                            std::thread::sleep(std::time::Duration::from_millis(55));
+                                            win32::flush_dwm_twice();
+                                        }
+                                        let hud = well_of_souls::compute_hud_viewport_for_cursor(
+                                            game_rect,
+                                            capture.cursor_x,
+                                            capture.cursor_y,
+                                        );
+                                        let well_rect = well_of_souls::compute_well_panel_rect(hud);
+                                        if let Ok(bmp) = well_of_souls::capture_screen_rect_bgra(well_rect) {
+                                            if let Ok(ocr_lines) = well_of_souls::ocr_bgra_bitmap(&bmp) {
+                                                let scan_res =
+                                                    well_of_souls::extract_well_of_souls_from_ocr_lines(
+                                                        &ocr_lines,
+                                                        well_rect,
+                                                        hud,
+                                                    );
+                                                eprintln!(
+                                                    "[WellOfSouls] Alt+E pre-capture: overlay_was_visible={overlay_is_active} wellPanelRect=({},{},{},{}) detected={} choices={} raw_lines={} reason={}",
+                                                    well_rect.left,
+                                                    well_rect.top,
+                                                    well_rect.right,
+                                                    well_rect.bottom,
+                                                    scan_res.detected,
+                                                    scan_res.mod_lines.len(),
+                                                    scan_res.raw_ocr_lines.len(),
+                                                    scan_res.reason.as_deref().unwrap_or("ok")
+                                                );
+                                                for line in &scan_res.raw_ocr_lines {
+                                                    eprintln!(
+                                                        "[WellOfSouls]   y={:.3} x={:.3} {:?}",
+                                                        line.y_ratio, line.x_ratio, line.text
+                                                    );
+                                                }
+                                                if scan_res.detected {
+                                                    detected_well_rect = Some(well_rect);
+                                                }
+                                                if let Ok(mut guard) = app_handle
+                                                    .state::<OverlayState>()
+                                                    .pending_well_scan
+                                                    .lock()
+                                                {
+                                                    *guard = Some(well_of_souls::PendingWellScan {
+                                                        captured_at: Instant::now(),
+                                                        well_panel_rect: well_rect,
+                                                        result: scan_res,
+                                                    });
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
 
                             app_handle
                                 .state::<OverlayState>()
                                 .is_onboarding
                                 .store(false, Ordering::SeqCst);
 
-                            show_overlay_near(
-                                &app_handle,
-                                capture.cursor_x,
-                                capture.cursor_y,
-                                capture.game_rect,
-                                capture.poe_hwnd,
-                            );
+                            if let Some(well_rect) = detected_well_rect {
+                                show_overlay_for_well(
+                                    &app_handle,
+                                    well_rect,
+                                    capture.game_rect,
+                                    capture.poe_hwnd,
+                                );
+                            } else {
+                                show_overlay_near(
+                                    &app_handle,
+                                    capture.cursor_x,
+                                    capture.cursor_y,
+                                    capture.game_rect,
+                                    capture.poe_hwnd,
+                                );
+                            }
 
                             let _ = app_handle.emit(
                                 "item-captured",
@@ -472,6 +937,9 @@ pub fn run() {
             resize_overlay_height,
             hide_and_refocus_game,
             suppress_refocus_once,
+            scan_well_of_souls,
+            position_overlay_for_well,
+            clear_well_anchor,
         ])
         .on_window_event(|window, event| {
             if window.label() != "main" {
@@ -513,6 +981,15 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            // Disable DWM fade/transition animations on the overlay window so hide/move before
+            // screen capture is instantaneous with zero ghosting.
+            if let Some(window) = app.get_webview_window("main") {
+                #[cfg(windows)]
+                if let Ok(hwnd) = window.hwnd() {
+                    win32::disable_dwm_transitions(hwnd.0 as isize);
+                }
+            }
+
             // Register global Alt+E hotkey
             if let Err(err) = app.global_shortcut().register(alt_e_shortcut) {
                 eprintln!("Warning: unable to register Alt+E global shortcut: {err}");

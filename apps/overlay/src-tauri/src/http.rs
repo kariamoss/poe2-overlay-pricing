@@ -195,7 +195,7 @@ mod tests {
     #[test]
     fn validate_request_url_allows_github_raw_and_gist_and_rejects_non_http() {
         assert!(validate_request_url(
-            "https://raw.githubusercontent.com/kariamoss/poe2-overlay-pricing/meta-data/meta-weights.json"
+            "https://raw.githubusercontent.com/kariamoss/poe2-pricecheck/meta-data/meta-weights.json"
         ).is_ok());
         assert!(validate_request_url(
             "https://gist.githubusercontent.com/user/123/raw/meta-weights.json"

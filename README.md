@@ -41,12 +41,13 @@
 * **Équipement & Bijoux** : armes (pDPS, eDPS, DPS, APS, Crit normalisés à 20 % de qualité), armures, carquois, anneaux, amulettes, ceintures et joyaux.
 * **Uniques & Devises** : estimation directe des orbes, fragments et objets uniques (y compris les petits uniques listés en *Alchemy*).
 * **Endgame PoE2** : prise en charge des **Waystones** (Tier, Corrupted, Pack Size, Rarity, Revives…), **Precursor Tablets**, **Reliques Sanctum** et **Charms**.
+* **Analyseur *The Well of Souls* (`Desecrated`)** : lors d'un `Alt + E` sur un objet *Desecrated* dans le panneau *The Well of Souls* (ou via le bouton `🔮 Scanner Well of Souls`), lecture OCR Windows locale des 3 choix proposés, placement automatique de l'overlay à droite du panneau sans masquer les boutons ni l'inventaire, classement par poids méta avec gains de stats (`+42 Vie`, `+14 eDPS`…) et estimation de prix simulée respectueuse des limites GGG (`★ #1` automatique, autres choix à la demande).
 
 ---
 
 ## Installation (Windows)
 
-1. Rendez-vous dans la section **[Releases](https://github.com/kariamoss/poe2-overlay-pricing/releases/latest)** de ce dépôt.
+1. Rendez-vous dans la section **[Releases](https://github.com/kariamoss/poe2-pricecheck/releases/latest)** de ce dépôt.
 2. Téléchargez le fichier installateur **`PoE2 Pricecheck_x.x.x_x64-setup.exe`**.
 3. Lancez l'installateur et suivez les étapes.
 

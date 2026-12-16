@@ -66,7 +66,7 @@ describe('user-settings MetaWeights & remote URL validation', () => {
 
   it('provides zero-config default remote URL, allows clearing it, and embeds bundled MetaWeights', () => {
     expect(DEFAULT_USER_SETTINGS.remoteMetaWeightsUrl).toBe(
-      'https://raw.githubusercontent.com/kariamoss/poe2-overlay-pricing/meta-data/meta-weights.json',
+      'https://raw.githubusercontent.com/kariamoss/poe2-pricecheck/meta-data/meta-weights.json',
     );
     expect(DEFAULT_USER_SETTINGS.remoteMetaWeightsUrl).toBe(DEFAULT_REMOTE_META_WEIGHTS_URL);
 

@@ -55,6 +55,7 @@ export interface FilterRow {
   baseStatId?: string;
   affixGroupId?: number;
   section?: ParsedMod['section'];
+  unrevealed?: boolean;
 }
 
 export type SelectionPresetKind = 'auto';
@@ -209,14 +210,25 @@ function getModBadge(mod: ParsedMod): { text: string; variant: FilterBadgeVarian
     }
     return { text: 'Craft', variant: 'crafted' };
   }
+  if (mod.section === 'desecrated') {
+    if (mod.unrevealed) {
+      const side =
+        mod.affixType === 'prefix' ? ' P' : mod.affixType === 'suffix' ? ' S' : '';
+      return { text: `Des${side}`, variant: 'desecrated' };
+    }
+    if (mod.affixType === 'prefix' && mod.tier) {
+      return { text: `Des P${mod.tier.current}`, variant: 'desecrated' };
+    }
+    if (mod.affixType === 'suffix' && mod.tier) {
+      return { text: `Des S${mod.tier.current}`, variant: 'desecrated' };
+    }
+    return { text: 'Des', variant: 'desecrated' };
+  }
   if (mod.affixType === 'prefix') {
     return { text: mod.tier ? `P${mod.tier.current}` : 'P', variant: 'prefix' };
   }
   if (mod.affixType === 'suffix') {
     return { text: mod.tier ? `S${mod.tier.current}` : 'S', variant: 'suffix' };
-  }
-  if (mod.section === 'desecrated') {
-    return { text: 'Des', variant: 'desecrated' };
   }
   if (mod.tier) {
     return { text: `T${mod.tier.current}`, variant: 'tier' };
@@ -467,6 +479,7 @@ export function buildInitialFilterRows(
       modId: mod.id,
       affixGroupId: mod.affixGroupId,
       section: mod.section,
+      ...(mod.unrevealed ? { unrevealed: true } : {}),
     };
     if (mod.statMatch?.baseStatId !== undefined) {
       row.baseStatId = mod.statMatch.baseStatId;

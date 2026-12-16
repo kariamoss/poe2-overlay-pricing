@@ -151,7 +151,7 @@ git push origin v0.2.0
 
 ## 6. Fichiers clés du projet
 
-- **`meta-weights.json`** : Poids de méta générés (embarqués comme fallback hors ligne dans l'overlay, et servis via `https://raw.githubusercontent.com/kariamoss/poe2-overlay-pricing/meta-data/meta-weights.json`).
+- **`meta-weights.json`** : Poids de méta générés (embarqués comme fallback hors ligne dans l'overlay, et servis via `https://raw.githubusercontent.com/kariamoss/poe2-pricecheck/meta-data/meta-weights.json`).
 - **`meta-report.md`** : Rapport détaillé des stats en hausse (`↑`), en baisse (`↓`) et des ajustements de tags par slot.
 - **`.cache/meta-sync-snapshot-<ligue>.json`** : Snapshot brut sauvegardé incrémentalement pour reprendre ou recalibrer hors ligne.
 - **`.cache/rate-limit-state.json`** : Persistance des fenêtres glissantes GGG côté CLI.

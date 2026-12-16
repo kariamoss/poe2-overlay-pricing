@@ -227,4 +227,28 @@ Adds 5 to 9 Fire Damage to Attacks`;
       ]),
     );
   });
+
+  it('marks "Desecrated Prefix" as section desecrated, unrevealed, with green Des P badge', () => {
+    const rawRing = `Item Class: Rings
+Rarity: Rare
+Foe Coil
+Prismatic Ring
+--------
+Item Level: 35
+--------
+{ Prefix Modifier }
+Desecrated Prefix`;
+
+    const item = parsePoE2Item(rawRing, matcher);
+    const ranking = rankItemMods(item);
+    const built = buildTradeQuery(item, ranking, { allowWeight2: false });
+    const rows = buildInitialFilterRows(item, ranking, built.appliedFilters, 0);
+
+    const desRow = rows.find((r) => r.group === 'mod' && r.label === 'Desecrated Prefix');
+    expect(desRow).toBeDefined();
+    expect(desRow?.section).toBe('desecrated');
+    expect(desRow?.unrevealed).toBe(true);
+    expect(desRow?.selectable).toBe(false);
+    expect(desRow?.badge).toEqual({ text: 'Des P', variant: 'desecrated' });
+  });
 });

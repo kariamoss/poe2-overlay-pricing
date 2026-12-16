@@ -44,7 +44,7 @@ describe('GitHub release update checker', () => {
   it('extracts owner/repo from raw.githubusercontent.com and github.com URLs with default fallback', () => {
     expect(extractGithubOwnerRepo(DEFAULT_REMOTE_META_WEIGHTS_URL)).toEqual({
       owner: 'kariamoss',
-      repo: 'poe2-overlay-pricing',
+      repo: 'poe2-pricecheck',
     });
 
     expect(
@@ -57,11 +57,11 @@ describe('GitHub release update checker', () => {
     // Empty or non-GitHub URL falls back cleanly to DEFAULT_REMOTE_META_WEIGHTS_URL
     expect(extractGithubOwnerRepo('')).toEqual({
       owner: 'kariamoss',
-      repo: 'poe2-overlay-pricing',
+      repo: 'poe2-pricecheck',
     });
     expect(extractGithubOwnerRepo('https://example.com/meta-weights.json')).toEqual({
       owner: 'kariamoss',
-      repo: 'poe2-overlay-pricing',
+      repo: 'poe2-pricecheck',
     });
   });
 
@@ -92,7 +92,7 @@ describe('GitHub release update checker', () => {
           headers: {},
           body: JSON.stringify({
             tag_name: 'v1.2.0',
-            html_url: 'https://github.com/kariamoss/poe2-overlay-pricing/releases/tag/v1.2.0',
+            html_url: 'https://github.com/kariamoss/poe2-pricecheck/releases/tag/v1.2.0',
             draft: false,
             prerelease: false,
           }),
@@ -110,16 +110,16 @@ describe('GitHub release update checker', () => {
 
     expect(requests).toHaveLength(1);
     expect(requests[0]?.url).toBe(
-      'https://api.github.com/repos/kariamoss/poe2-overlay-pricing/releases/latest',
+      'https://api.github.com/repos/kariamoss/poe2-pricecheck/releases/latest',
     );
     expect(requests[0]?.headers?.['Accept']).toBe('application/vnd.github+json');
     expect(first).toMatchObject({
       currentVersion: '1.0.1',
       latestVersion: '1.2.0',
       tagName: 'v1.2.0',
-      htmlUrl: 'https://github.com/kariamoss/poe2-overlay-pricing/releases/tag/v1.2.0',
+      htmlUrl: 'https://github.com/kariamoss/poe2-pricecheck/releases/tag/v1.2.0',
       hasUpdate: true,
-      repo: 'kariamoss/poe2-overlay-pricing',
+      repo: 'kariamoss/poe2-pricecheck',
     });
 
     // Cached within 24h -> 0 extra network request

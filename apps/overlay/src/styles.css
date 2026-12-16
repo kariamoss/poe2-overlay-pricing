@@ -2555,3 +2555,313 @@ select {
   border-color: var(--gold-bright);
   color: #fff6dc;
 }
+
+/* ---------- Well of Souls Analyzer ---------- */
+.well-scan-btn {
+  flex-shrink: 0;
+  height: 1.48rem;
+  padding: 0 0.48rem;
+  border-radius: 2px;
+  border: 1px solid rgba(107, 196, 119, 0.45);
+  background: rgba(107, 196, 119, 0.14);
+  color: #9be8a6;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.well-scan-btn:hover:not(:disabled) {
+  background: rgba(107, 196, 119, 0.24);
+  border-color: rgba(107, 196, 119, 0.78);
+  color: #dcffe1;
+}
+
+.well-scan-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.well-panel {
+  margin: 0.22rem 0.5rem 0.34rem;
+  border-radius: 3px;
+  border: 1px solid rgba(107, 196, 119, 0.36);
+  background: linear-gradient(180deg, rgba(16, 26, 18, 0.86), rgba(10, 12, 10, 0.92));
+  overflow: hidden;
+}
+
+.well-panel-loading {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.48rem 0.68rem;
+  font-size: 0.86rem;
+  color: #9be8a6;
+}
+
+.well-panel-notice {
+  margin: 0.16rem 0.5rem 0.28rem;
+  padding: 0.28rem 0.56rem;
+  border-radius: 2px;
+  border: 1px solid rgba(168, 138, 78, 0.24);
+  background: rgba(20, 18, 14, 0.72);
+  font-size: 0.8rem;
+  color: var(--text-prop);
+}
+
+.well-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.34rem 0.62rem;
+  background: rgba(14, 22, 16, 0.88);
+  border-bottom: 1px solid rgba(107, 196, 119, 0.22);
+}
+
+.well-panel-title {
+  font-family: var(--font-display);
+  font-size: 0.88rem;
+  color: #a9efb3;
+  letter-spacing: 0.02em;
+}
+
+.well-panel-slot-tag {
+  font-size: 0.74rem;
+  padding: 0.04rem 0.36rem;
+  border-radius: 2px;
+  background: rgba(107, 196, 119, 0.14);
+  border: 1px solid rgba(107, 196, 119, 0.32);
+  color: #9be8a6;
+}
+
+.well-panel-empty {
+  padding: 0.48rem 0.62rem;
+  font-size: 0.84rem;
+  color: var(--text-prop);
+}
+
+.well-choices-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.well-choice-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.24rem;
+  padding: 0.38rem 0.56rem;
+  border-bottom: 1px solid rgba(107, 196, 119, 0.12);
+  border-left: 2.5px solid transparent;
+}
+
+.well-choice-row:last-child {
+  border-bottom: none;
+}
+
+.well-choice-recommended {
+  background: rgba(196, 154, 69, 0.1);
+  border-left-color: var(--gold-bright);
+}
+
+.well-choice-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+}
+
+.well-choice-left {
+  display: flex;
+  align-items: center;
+  gap: 0.36rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.well-rank-badge {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.75rem;
+  height: 1.24rem;
+  padding: 0 0.28rem;
+  border-radius: 2px;
+  font-family: var(--font-numeric);
+  font-size: 0.76rem;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #cfc6b4;
+}
+
+.well-rank-star {
+  background: rgba(200, 168, 88, 0.22);
+  border-color: rgba(228, 197, 116, 0.68);
+  color: var(--gold-bright);
+}
+
+.well-mod-text {
+  font-size: 0.92rem;
+  color: #b8f1bf;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.well-choice-recommended .well-mod-text {
+  color: #ecffef;
+  font-weight: 600;
+}
+
+.well-choice-right {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+}
+
+.well-price-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  font-size: 0.78rem;
+  color: var(--text-prop);
+}
+
+.well-spinner {
+  width: 0.78rem;
+  height: 0.78rem;
+}
+
+.well-price-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  padding: 0.1rem 0.42rem;
+  border-radius: 2px;
+  border: 1px solid rgba(200, 168, 88, 0.38);
+  background: rgba(200, 168, 88, 0.1);
+  color: var(--gold-bright);
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.well-price-pill:hover {
+  background: rgba(200, 168, 88, 0.2);
+  border-color: var(--gold-bright);
+}
+
+.well-price-delta {
+  font-weight: 600;
+  font-size: 0.76rem;
+}
+
+.well-price-delta-up {
+  color: var(--green);
+}
+
+.well-price-delta-down {
+  color: #e07b7b;
+}
+
+.well-estimate-btn {
+  height: 1.44rem;
+  padding: 0 0.44rem;
+  border-radius: 2px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.05);
+  color: #ded5c3;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.well-estimate-btn:hover {
+  background: rgba(200, 168, 88, 0.18);
+  border-color: var(--gold-border);
+  color: #fff;
+}
+
+.well-choice-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-left: 0.1rem;
+}
+
+.well-deltas {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.26rem;
+  min-width: 0;
+}
+
+.well-delta-chip {
+  padding: 0.02rem 0.34rem;
+  border-radius: 2px;
+  background: rgba(107, 196, 119, 0.12);
+  border: 1px solid rgba(107, 196, 119, 0.28);
+  color: #9ce6a7;
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.well-unmatched-chip {
+  padding: 0.02rem 0.34rem;
+  border-radius: 2px;
+  background: rgba(224, 82, 82, 0.14);
+  border: 1px solid rgba(224, 82, 82, 0.35);
+  color: #f3a1a1;
+  font-size: 0.72rem;
+}
+
+.well-weight-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.34rem;
+  flex-shrink: 0;
+}
+
+.well-weight-badge {
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.well-weight-high {
+  color: var(--gold-bright);
+}
+.well-weight-mid {
+  color: #9be8a6;
+}
+.well-weight-low {
+  color: var(--text-prop);
+}
+
+.well-weight-bar {
+  width: 2.6rem;
+  height: 0.34rem;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.well-weight-fill {
+  display: block;
+  height: 100%;
+  border-radius: 1px;
+}
+
+.well-weight-fill-high {
+  background: var(--gold-bright);
+}
+.well-weight-fill-mid {
+  background: var(--green);
+}
+.well-weight-fill-low {
+  background: #7a7367;
+}

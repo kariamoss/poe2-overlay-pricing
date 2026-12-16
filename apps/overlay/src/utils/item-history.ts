@@ -3,8 +3,13 @@ import type {
   TradeIndexedOption,
   TradePriceOption,
   TradeSearchStatus,
+  WellOfSoulsEvaluation,
 } from '@poe2-pricecheck/core';
-import type { PricecheckOutcome } from '../services/pricecheck-service.js';
+import type { WindowRect } from '../adapters/tauri-win32.js';
+import type {
+  PricecheckOutcome,
+  WellOptionPriceEstimate,
+} from '../services/pricecheck-service.js';
 import type {
   FilterRow,
   SelectionPresetKind,
@@ -12,6 +17,16 @@ import type {
 } from './filter-state.js';
 
 export const MAX_ITEM_HISTORY = 5;
+
+export interface WellOfSoulsUiState {
+  scanning: boolean;
+  detected: boolean;
+  wellPanelRect?: WindowRect | null;
+  evaluation: WellOfSoulsEvaluation | null;
+  priceEstimates: Record<number, WellOptionPriceEstimate>;
+  notice?: string;
+  diagnosticTooltip?: string;
+}
 
 export interface ItemHistoryEntry {
   rawText: string;
@@ -25,6 +40,7 @@ export interface ItemHistoryEntry {
   activeFuzzyPct: number;
   isDirty: boolean;
   errorBanner: { title: string; detail: string } | null;
+  wellOfSouls?: WellOfSoulsUiState | null;
 }
 
 /**

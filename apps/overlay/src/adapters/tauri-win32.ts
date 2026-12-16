@@ -33,6 +33,20 @@ export interface ItemCapturedEvent {
   elevation: ElevationStatus;
 }
 
+export interface OcrLineInfo {
+  text: string;
+  yRatio: number;
+}
+
+export interface WellOfSoulsScanResult {
+  detected: boolean;
+  modLines: string[];
+  wellPanelRect: WindowRect | null;
+  hudViewport: WindowRect | null;
+  rawOcrLines: OcrLineInfo[];
+  reason?: string;
+}
+
 export async function checkElevationMismatch(): Promise<ElevationStatus> {
   return invoke<ElevationStatus>('check_elevation_mismatch');
 }
@@ -93,15 +107,20 @@ export async function getOverlayVersion(): Promise<string> {
   try {
     return await getVersion();
   } catch {
-    return '1.0.2';
+    return '1.1.0';
   }
 }
 
-export async function resizeOverlayHeight(height: number, width?: number): Promise<void> {
+export async function resizeOverlayHeight(
+  height: number,
+  width?: number,
+  wellPanelRect?: WindowRect | null,
+): Promise<void> {
   try {
     await invoke<void>('resize_overlay_height', {
       height,
       width: width ?? null,
+      wellPanelRect: wellPanelRect ?? null,
     });
   } catch {
     // Ignore outside Tauri runtime
@@ -126,4 +145,32 @@ export async function openExternalReleaseUrl(url: string): Promise<void> {
     // Ignore outside Tauri runtime
   }
   await openUrl(url);
+}
+
+export async function scanWellOfSouls(
+  cursorX: number,
+  cursorY: number,
+  forceScan = false,
+): Promise<WellOfSoulsScanResult> {
+  return invoke<WellOfSoulsScanResult>('scan_well_of_souls', {
+    cursorX,
+    cursorY,
+    forceScan,
+  });
+}
+
+export async function positionOverlayForWell(wellPanelRect: WindowRect): Promise<void> {
+  try {
+    await invoke<void>('position_overlay_for_well', { wellPanelRect });
+  } catch {
+    // Ignore outside Tauri runtime
+  }
+}
+
+export async function clearWellAnchor(): Promise<void> {
+  try {
+    await invoke<void>('clear_well_anchor');
+  } catch {
+    // Ignore outside Tauri runtime
+  }
 }

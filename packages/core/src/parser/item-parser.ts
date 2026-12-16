@@ -322,7 +322,7 @@ const FLASK_METRIC_LINE_REGEX =
   /^(?:Lasts\s+[\d.]+\s*(?:\(augmented\)\s*)?Seconds?|Recovers\s+[\d,]+\s*(?:\(augmented\)\s*)?(?:Life|Mana)\s+over\s+[\d.]+\s*(?:\(augmented\)\s*)?Seconds?|Consumes\s+[\d,]+\s*(?:\(augmented\)\s*)?of\s+[\d,]+\s*(?:\(augmented\)\s*)?Charges?\s+on\s+use|Currently\s+has\s+[\d,]+\s*(?:\(augmented\)\s*)?Charges?)$/i;
 
 const UNREVEALED_DESECRATED_REGEX =
-  /^Unrevealed\s+(?:Desecrated\s+)?(Prefix|Suffix|Modifier)(?:\s+Modifier)?$/i;
+  /^(?:Unrevealed\s+(?:Desecrated\s+)?|Desecrated\s+)(Prefix|Suffix|Modifier)(?:\s+Modifier)?$/i;
 
 const STATE_LINES = new Set([
   'corrupted',
@@ -788,7 +788,7 @@ function computeRollInfo(match: StatMatch | null): ModRollInfo | undefined {
   };
 }
 
-function computeNormalizedProperties(
+export function computeNormalizedProperties(
   props: ItemProperties,
   states: ItemStates,
 ): NormalizedItemProperties {
@@ -1029,7 +1029,28 @@ export function parsePoE2Item(rawText: string, statMatcher: StatMatcher): Parsed
         } else if (currentBlock) {
           currentBlock.lines.push(line);
         } else {
-          unparsedLines.push(line);
+          const standaloneUnrevealed = UNREVEALED_DESECRATED_REGEX.exec(line.trim());
+          if (standaloneUnrevealed) {
+            metaState.states.desecrated = true;
+            const groupId = nextAffixGroupId++;
+            const inferredAffix = standaloneUnrevealed[1]!.toLowerCase();
+            const mod: ParsedMod = {
+              id: `mod:${groupId}:0`,
+              affixGroupId: groupId,
+              section: 'desecrated',
+              tags: [],
+              rawText: line.trim(),
+              statMatch: null,
+              unmet: false,
+              unrevealed: true,
+            };
+            if (inferredAffix === 'prefix' || inferredAffix === 'suffix') {
+              mod.affixType = inferredAffix;
+            }
+            mods.push(mod);
+          } else {
+            unparsedLines.push(line);
+          }
         }
       }
 
@@ -1078,7 +1099,7 @@ export function parsePoE2Item(rawText: string, statMatcher: StatMatcher): Parsed
             section: effectiveSection,
             tags: block.decorator.tags,
             rawText: stripPoE2GlossaryMarkup(rawBlock),
-            statMatch: entry.match,
+            statMatch: unrevealedMatch ? null : entry.match,
             unmet,
           };
           if (unrevealedMatch) {
@@ -1091,8 +1112,8 @@ export function parsePoE2Item(rawText: string, statMatcher: StatMatcher): Parsed
           }
           if (block.decorator.affixType !== undefined) mod.affixType = block.decorator.affixType;
           if (block.decorator.modifierName !== undefined) mod.modifierName = block.decorator.modifierName;
-          if (block.decorator.tier !== undefined) mod.tier = block.decorator.tier;
-          if (roll !== undefined) mod.roll = roll;
+          if (block.decorator.tier !== undefined && !unrevealedMatch) mod.tier = block.decorator.tier;
+          if (roll !== undefined && !unrevealedMatch) mod.roll = roll;
           mods.push(mod);
         }
       }

@@ -1,0 +1,200 @@
+import type { WellOfSoulsOption } from '@poe2-pricecheck/core';
+import type { WellOfSoulsUiState } from '../utils/item-history.js';
+
+interface WellOfSoulsPanelProps {
+  state: WellOfSoulsUiState;
+  onEstimateOption: (option: WellOfSoulsOption) => void;
+  onOpenTrade?: (url: string) => void;
+}
+
+function weightBarPercent(score: number): number {
+  if (!Number.isFinite(score) || score <= 0) {
+    return 4;
+  }
+  return Math.min(100, Math.max(8, Math.round((score / 5.0) * 100)));
+}
+
+function weightTone(score: number): 'high' | 'mid' | 'low' {
+  if (score >= 2.8) return 'high';
+  if (score >= 1.5) return 'mid';
+  return 'low';
+}
+
+export function WellOfSoulsPanel({
+  state,
+  onEstimateOption,
+  onOpenTrade,
+}: WellOfSoulsPanelProps) {
+  if (state.scanning) {
+    return (
+      <div className="well-panel well-panel-loading">
+        <span className="loading-spinner" />
+        <span>Scan OCR Well of Souls en cours…</span>
+      </div>
+    );
+  }
+
+  if (!state.detected && state.notice) {
+    return (
+      <div
+        className="well-panel-notice"
+        title={state.diagnosticTooltip ?? state.notice}
+      >
+        {state.notice}
+      </div>
+    );
+  }
+
+  const evalData = state.evaluation;
+  if (!state.detected || !evalData) {
+    return null;
+  }
+
+  const options = evalData.options;
+  const count = options.length;
+  const titleText =
+    count === 3
+      ? 'Well of Souls — 3 choix détectés'
+      : `Well of Souls — ${count} choix détecté${count > 1 ? 's' : ''}`;
+
+  return (
+    <div className="well-panel" role="region" aria-label="Analyseur Well of Souls">
+      <div className="well-panel-header">
+        <span className="well-panel-title">🔮 {titleText}</span>
+        <span className="well-panel-slot-tag mono">
+          {evalData.slotAffixType === 'prefix' ? 'Prefix' : 'Suffix'}
+        </span>
+      </div>
+
+      {options.length === 0 ? (
+        <div className="well-panel-empty">
+          {state.notice ?? 'Aucun mod détecté dans les boutons Well of Souls.'}
+        </div>
+      ) : (
+        <div className="well-choices-list">
+          {options.map((opt) => {
+            const priceInfo = state.priceEstimates[opt.index];
+            const tone = weightTone(opt.metaScore);
+            const barPct = weightBarPercent(opt.metaScore);
+            const deltaClass =
+              priceInfo?.deltaExalted !== undefined
+                ? priceInfo.deltaExalted >= 0
+                  ? 'well-price-delta-up'
+                  : 'well-price-delta-down'
+                : '';
+
+            return (
+              <div
+                key={`well-opt-${opt.index}`}
+                className={`well-choice-row ${
+                  opt.isRecommended ? 'well-choice-recommended' : ''
+                }`}
+              >
+                <div className="well-choice-top">
+                  <div className="well-choice-left">
+                    <span
+                      className={`well-rank-badge ${
+                        opt.isRecommended ? 'well-rank-star' : ''
+                      }`}
+                      title={
+                        opt.isRecommended
+                          ? 'Meilleur choix recommandé selon les poids méta'
+                          : `Rang #${opt.rank}`
+                      }
+                    >
+                      {opt.isRecommended ? `★ #${opt.rank}` : `#${opt.rank}`}
+                    </span>
+
+                    <span
+                      className={`mod-badge ${
+                        opt.affixType === 'prefix' ? 'mod-badge-prefix' : 'mod-badge-suffix'
+                      }`}
+                    >
+                      {opt.tierLabel}
+                    </span>
+
+                    <span className="well-mod-text" title={opt.rawText}>
+                      {opt.cleanedText || opt.rawText}
+                    </span>
+                  </div>
+
+                  <div className="well-choice-right">
+                    {priceInfo?.status === 'loading' ? (
+                      <span className="well-price-loading">
+                        <span className="loading-spinner well-spinner" />
+                        <span>Estimation…</span>
+                      </span>
+                    ) : priceInfo?.status === 'done' ? (
+                      <button
+                        type="button"
+                        className="well-price-pill mono"
+                        title={
+                          priceInfo.tradeUrl
+                            ? 'Ouvrir cette simulation sur Trade2'
+                            : 'Estimation simulée Trade2'
+                        }
+                        onClick={() => {
+                          if (priceInfo.tradeUrl && onOpenTrade) {
+                            onOpenTrade(priceInfo.tradeUrl);
+                          }
+                        }}
+                      >
+                        <span className="well-price-val">{priceInfo.displayPrice}</span>
+                        {priceInfo.deltaFormatted && (
+                          <span className={`well-price-delta ${deltaClass}`}>
+                            {priceInfo.deltaFormatted}
+                          </span>
+                        )}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="well-estimate-btn"
+                        title={
+                          priceInfo?.status === 'error' && priceInfo.error
+                            ? `${priceInfo.error} — Cliquer pour réessayer`
+                            : 'Lancer une estimation Trade2 pour ce choix'
+                        }
+                        onClick={() => onEstimateOption(opt)}
+                      >
+                        {priceInfo?.status === 'error' ? '↻ Réessayer' : '💰 Estimer'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="well-choice-meta-row">
+                  <div className="well-deltas">
+                    {opt.statDeltas.slice(0, 3).map((d) => (
+                      <span key={d.key} className="well-delta-chip mono">
+                        {d.formatted}
+                      </span>
+                    ))}
+                    {!opt.resolved && (
+                      <span className="well-unmatched-chip">Non mappé Trade2</span>
+                    )}
+                  </div>
+
+                  <div
+                    className="well-weight-box"
+                    title={`Poids méta ${opt.metaScore.toFixed(1)} · Tags : ${opt.tags.join(', ') || 'aucun'}`}
+                  >
+                    <span className={`well-weight-badge well-weight-${tone} mono`}>
+                      Poids {opt.metaScore.toFixed(1)}
+                    </span>
+                    <span className="well-weight-bar" aria-hidden="true">
+                      <span
+                        className={`well-weight-fill well-weight-fill-${tone}`}
+                        style={{ width: `${barPct}%` }}
+                      />
+                    </span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

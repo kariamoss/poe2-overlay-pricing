@@ -130,25 +130,20 @@ pub fn compute_centered_position(
     (x, y)
 }
 
-/// Computes a clamped physical screen position `(x, y)` for the overlay near the cursor,
-/// staying inside the visible game/monitor bounds with a small margin.
-pub fn compute_overlay_position(
-    cursor_x: i32,
-    cursor_y: i32,
+/// Computes the visible screen bounds intersecting `game_rect` and `monitor_rect`
+/// when big enough for the overlay, falling back cleanly to `monitor_rect`.
+pub fn compute_overlay_bounds(
     overlay_w: i32,
     overlay_h: i32,
     game_rect: Option<WindowRect>,
     monitor_rect: Option<WindowRect>,
-) -> (i32, i32) {
-    const OFFSET_X: i32 = 22;
-    const OFFSET_Y: i32 = -28;
-    const MARGIN: i32 = 12;
-
-    let bounds = match (game_rect, monitor_rect) {
+    margin: i32,
+) -> WindowRect {
+    match (game_rect, monitor_rect) {
         (Some(g), Some(m)) => {
             if let Some(inter) = g.intersect(m) {
-                if inter.width() >= overlay_w + MARGIN * 2
-                    && inter.height() >= overlay_h + MARGIN * 2
+                if inter.width() >= overlay_w + margin * 2
+                    && inter.height() >= overlay_h + margin * 2
                 {
                     inter
                 } else {
@@ -166,7 +161,24 @@ pub fn compute_overlay_position(
             right: 1920,
             bottom: 1080,
         },
-    };
+    }
+}
+
+/// Computes a clamped physical screen position `(x, y)` for the overlay near the cursor,
+/// staying inside the visible game/monitor bounds with a small margin.
+pub fn compute_overlay_position(
+    cursor_x: i32,
+    cursor_y: i32,
+    overlay_w: i32,
+    overlay_h: i32,
+    game_rect: Option<WindowRect>,
+    monitor_rect: Option<WindowRect>,
+) -> (i32, i32) {
+    const OFFSET_X: i32 = 22;
+    const OFFSET_Y: i32 = -28;
+    const MARGIN: i32 = 12;
+
+    let bounds = compute_overlay_bounds(overlay_w, overlay_h, game_rect, monitor_rect, MARGIN);
 
     let min_x = bounds.left + MARGIN;
     let max_x = (bounds.right - overlay_w - MARGIN).max(min_x);
@@ -254,8 +266,11 @@ mod imp {
         CloseHandle, GetLastError, GlobalFree, ERROR_ACCESS_DENIED, HANDLE, HGLOBAL, HWND, POINT,
         RECT,
     };
+    use windows::Win32::Graphics::Dwm::{
+        DwmFlush, DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
+    };
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows::Win32::Security::{
         GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
@@ -276,9 +291,9 @@ mod imp {
         VK_E, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowRect,
-        GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
-        SetForegroundWindow,
+        FindWindowW, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow,
+        GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+        IsWindowVisible, SetForegroundWindow, ShowWindow, SW_HIDE, SW_SHOWNA,
     };
 
     const KEY_RELEASE_TIMEOUT_MS: u64 = 400;
@@ -417,6 +432,39 @@ mod imp {
         }
     }
 
+    /// Returns the physical screen coordinates of the window's client area (exact PoE2 viewport
+    /// excluding Windowed title bar/DWM borders), falling back to `GetWindowRect`.
+    fn get_window_physical_client_rect(hwnd: HWND) -> WindowRect {
+        let mut client = RECT::default();
+        unsafe {
+            if GetClientRect(hwnd, &mut client).is_ok() {
+                let mut tl = POINT {
+                    x: client.left,
+                    y: client.top,
+                };
+                let mut br = POINT {
+                    x: client.right,
+                    y: client.bottom,
+                };
+                if ClientToScreen(hwnd, &mut tl).as_bool()
+                    && ClientToScreen(hwnd, &mut br).as_bool()
+                    && br.x > tl.x
+                    && br.y > tl.y
+                {
+                    return WindowRect {
+                        left: tl.x,
+                        top: tl.y,
+                        right: br.x,
+                        bottom: br.y,
+                    };
+                }
+            }
+            let mut rect = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut rect);
+            rect_from_win32(rect)
+        }
+    }
+
     pub fn get_cursor_pos() -> (i32, i32) {
         let mut pt = POINT { x: 0, y: 0 };
         unsafe {
@@ -450,8 +498,7 @@ mod imp {
         let title = get_window_title(hwnd);
         let is_poe2 = is_poe2_window_identity(&class_name, &title);
 
-        let mut rect = RECT::default();
-        let _ = unsafe { GetWindowRect(hwnd, &mut rect) };
+        let game_rect = get_window_physical_client_rect(hwnd);
         let (cursor_x, cursor_y) = get_cursor_pos();
 
         Some(ForegroundPoeInfo {
@@ -459,7 +506,7 @@ mod imp {
             hwnd: hwnd.0 as isize,
             class_name,
             title,
-            game_rect: rect_from_win32(rect),
+            game_rect,
             cursor_x,
             cursor_y,
         })
@@ -540,8 +587,7 @@ mod imp {
 
         let class_name = get_window_class_name(hwnd);
         let title = get_window_title(hwnd);
-        let mut rect = RECT::default();
-        let _ = unsafe { GetWindowRect(hwnd, &mut rect) };
+        let game_rect = get_window_physical_client_rect(hwnd);
         let (cursor_x, cursor_y) = get_cursor_pos();
 
         Some(ForegroundPoeInfo {
@@ -549,7 +595,7 @@ mod imp {
             hwnd: hwnd.0 as isize,
             class_name,
             title,
-            game_rect: rect_from_win32(rect),
+            game_rect,
             cursor_x,
             cursor_y,
         })
@@ -864,6 +910,53 @@ mod imp {
         }
     }
 
+    pub fn is_window_visible_raw(hwnd_raw: isize) -> bool {
+        if hwnd_raw == 0 {
+            return false;
+        }
+        unsafe { IsWindowVisible(HWND(hwnd_raw as *mut c_void)).as_bool() }
+    }
+
+    pub fn disable_dwm_transitions(hwnd_raw: isize) {
+        if hwnd_raw == 0 {
+            return;
+        }
+        let force_disabled: i32 = 1;
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                HWND(hwnd_raw as *mut c_void),
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                &force_disabled as *const i32 as *const c_void,
+                size_of::<i32>() as u32,
+            );
+        }
+    }
+
+    pub fn flush_dwm_twice() {
+        unsafe {
+            let _ = DwmFlush();
+            let _ = DwmFlush();
+        }
+    }
+
+    pub fn hide_window_raw(hwnd_raw: isize) {
+        if hwnd_raw == 0 {
+            return;
+        }
+        unsafe {
+            let _ = ShowWindow(HWND(hwnd_raw as *mut c_void), SW_HIDE);
+        }
+    }
+
+    pub fn show_window_raw(hwnd_raw: isize) {
+        if hwnd_raw == 0 {
+            return;
+        }
+        unsafe {
+            let _ = ShowWindow(HWND(hwnd_raw as *mut c_void), SW_SHOWNA);
+        }
+    }
+
     pub fn refocus_window(hwnd_raw: isize) -> bool {
         if hwnd_raw == 0 {
             return false;
@@ -967,11 +1060,24 @@ mod imp {
     pub fn refocus_window(_hwnd_raw: isize) -> bool {
         false
     }
+
+    pub fn hide_window_raw(_hwnd_raw: isize) {}
+
+    pub fn show_window_raw(_hwnd_raw: isize) {}
+
+    pub fn is_window_visible_raw(_hwnd_raw: isize) -> bool {
+        false
+    }
+
+    pub fn disable_dwm_transitions(_hwnd_raw: isize) {}
+
+    pub fn flush_dwm_twice() {}
 }
 
 pub use imp::{
-    capture_item_text, check_elevation_mismatch, find_poe2_window_info, get_cursor_pos,
-    get_foreground_poe_info, get_monitor_work_area, read_clipboard_text, refocus_window,
+    capture_item_text, check_elevation_mismatch, disable_dwm_transitions, find_poe2_window_info,
+    flush_dwm_twice, get_cursor_pos, get_foreground_poe_info, get_monitor_work_area,
+    hide_window_raw, is_window_visible_raw, read_clipboard_text, refocus_window, show_window_raw,
     write_clipboard_text,
 };
 

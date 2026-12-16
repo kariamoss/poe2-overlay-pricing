@@ -9,7 +9,7 @@ import {
 
 export const USER_SETTINGS_CACHE_KEY = 'user-settings';
 export const DEFAULT_REMOTE_META_WEIGHTS_URL =
-  'https://raw.githubusercontent.com/kariamoss/poe2-overlay-pricing/meta-data/meta-weights.json';
+  'https://raw.githubusercontent.com/kariamoss/poe2-pricecheck/meta-data/meta-weights.json';
 
 export type FuzzyPresetPct = 0 | 0.05 | 0.1 | 0.15;
 export type UiScalePreset = 0.9 | 1 | 1.15 | 1.3;

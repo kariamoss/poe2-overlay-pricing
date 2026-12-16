@@ -8,6 +8,7 @@ export default defineConfig({
   resolve: {
     alias: {
       '@poe2-pricecheck/core': resolve(__dirname, '../../packages/core/src/index.ts'),
+      '@poe2-pricecheck/core/node': resolve(__dirname, '../../packages/core/src/adapters/index.ts'),
     },
   },
   server: {

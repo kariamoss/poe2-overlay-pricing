@@ -1,11 +1,13 @@
-import type { ParsedItem, TradeRarityOption } from '@poe2-pricecheck/core';
+import type { ParsedItem, TradeRarityOption, WellOfSoulsOption } from '@poe2-pricecheck/core';
 import {
   getIncludedParentLabelsMap,
   type FilterRow,
   type SelectionPresetKind,
   type TolerancePresetKind,
 } from '../utils/filter-state.js';
+import type { WellOfSoulsUiState } from '../utils/item-history.js';
 import { SearchIcon } from './Icons.js';
+import { WellOfSoulsPanel } from './WellOfSoulsPanel.js';
 
 interface ItemFilterCardProps {
   item: ParsedItem;
@@ -14,6 +16,10 @@ interface ItemFilterCardProps {
   activeTolerance: TolerancePresetKind | null;
   isDirty: boolean;
   isPricing: boolean;
+  wellOfSouls?: WellOfSoulsUiState | null;
+  onScanWellOfSouls?: () => void;
+  onEstimateWellOption?: (option: WellOfSoulsOption) => void;
+  onOpenWellTrade?: (url: string) => void;
   onToggleRow: (rowKey: string) => void;
   onChangeBound: (rowKey: string, field: 'min' | 'max', value: string) => void;
   onChangeRarity: (rarity: TradeRarityOption) => void;
@@ -54,6 +60,10 @@ export function ItemFilterCard({
   activeTolerance,
   isDirty,
   isPricing,
+  wellOfSouls,
+  onScanWellOfSouls,
+  onEstimateWellOption,
+  onOpenWellTrade,
   onToggleRow,
   onChangeBound,
   onChangeRarity,
@@ -68,6 +78,15 @@ export function ItemFilterCard({
   const modRows = rows.filter((r) => r.group === 'mod');
   const affixRows = rows.filter((r) => r.group === 'affix');
   const includedMap = getIncludedParentLabelsMap(rows);
+  const isUnrevealedDesecratedRow = (r: FilterRow): boolean =>
+    r.unrevealed === true ||
+    /^(?:unrevealed\s+(?:desecrated\s+)?|desecrated\s+)(?:prefix|suffix|modifier)\b/i.test(
+      r.label.trim(),
+    );
+  const isDesecratedRow = (r: FilterRow): boolean =>
+    r.section === 'desecrated' || isUnrevealedDesecratedRow(r);
+  const firstDesecratedRowKey =
+    (modRows.find(isUnrevealedDesecratedRow) ?? modRows.find(isDesecratedRow))?.rowKey;
 
   const hasInteractiveControls = !item.isUnique && rows.some((r) => r.selectable);
   const hasModOrAffixSection =
@@ -190,15 +209,37 @@ export function ItemFilterCard({
             <div className="poe-divider poe-divider-inset" />
           )}
 
-          {modRows.map((row) => (
-            <ModFilterRow
-              key={row.rowKey}
-              row={row}
-              includedBadges={includedMap.get(row.rowKey)}
-              onToggle={onToggleRow}
-              onChangeBound={onChangeBound}
+          {modRows.map((row) => {
+            const isAnchorDesecrated = row.rowKey === firstDesecratedRowKey;
+            return (
+              <div key={row.rowKey}>
+                <ModFilterRow
+                  row={row}
+                  includedBadges={includedMap.get(row.rowKey)}
+                  showWellScanButton={isAnchorDesecrated && Boolean(onScanWellOfSouls)}
+                  wellScanning={Boolean(wellOfSouls?.scanning)}
+                  {...(onScanWellOfSouls ? { onScanWellOfSouls } : {})}
+                  onToggle={onToggleRow}
+                  onChangeBound={onChangeBound}
+                />
+                {isAnchorDesecrated && wellOfSouls && onEstimateWellOption && (
+                  <WellOfSoulsPanel
+                    state={wellOfSouls}
+                    onEstimateOption={onEstimateWellOption}
+                    {...(onOpenWellTrade ? { onOpenTrade: onOpenWellTrade } : {})}
+                  />
+                )}
+              </div>
+            );
+          })}
+
+          {!firstDesecratedRowKey && wellOfSouls && onEstimateWellOption && (
+            <WellOfSoulsPanel
+              state={wellOfSouls}
+              onEstimateOption={onEstimateWellOption}
+              {...(onOpenWellTrade ? { onOpenTrade: onOpenWellTrade } : {})}
             />
-          ))}
+          )}
 
           {affixRows.length > 0 && (pseudoRows.length > 0 || modRows.length > 0) && (
             <div className="poe-divider poe-divider-inset" />
@@ -273,11 +314,22 @@ export function ItemFilterCard({
 interface ModFilterRowProps {
   row: FilterRow;
   includedBadges?: string[] | undefined;
+  showWellScanButton?: boolean;
+  wellScanning?: boolean;
+  onScanWellOfSouls?: () => void;
   onToggle: (rowKey: string) => void;
   onChangeBound: (rowKey: string, field: 'min' | 'max', value: string) => void;
 }
 
-function ModFilterRow({ row, includedBadges, onToggle, onChangeBound }: ModFilterRowProps) {
+function ModFilterRow({
+  row,
+  includedBadges,
+  showWellScanButton,
+  wellScanning,
+  onScanWellOfSouls,
+  onToggle,
+  onChangeBound,
+}: ModFilterRowProps) {
   const showInputs = row.enabled && row.selectable && row.rawValue !== undefined;
   const isIncluded = !row.enabled && Boolean(includedBadges && includedBadges.length > 0);
   const includedTooltip = isIncluded
@@ -339,6 +391,21 @@ function ModFilterRow({ row, includedBadges, onToggle, onChangeBound }: ModFilte
             </span>
           ))}
         </div>
+      )}
+
+      {showWellScanButton && onScanWellOfSouls && (
+        <button
+          type="button"
+          className="well-scan-btn"
+          disabled={wellScanning}
+          title="Scanner les 3 choix du panneau Well of Souls (force_scan)"
+          onClick={(e) => {
+            e.stopPropagation();
+            onScanWellOfSouls();
+          }}
+        >
+          {wellScanning ? '⏳ Scan…' : '🔮 Scanner Well of Souls'}
+        </button>
       )}
 
       {showInputs && (

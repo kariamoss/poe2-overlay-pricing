@@ -90,6 +90,7 @@ export {
 } from './parser/stat-matcher.js';
 
 export {
+  computeNormalizedProperties,
   normalizeItemCategory,
   parsePoE2Item,
   type AffixCounts,
@@ -157,6 +158,7 @@ export {
 
 export {
   rankItemMods,
+  scoreMod,
   selectTopRanked,
   type ItemRankingResult,
   type MapFilterKey,
@@ -222,6 +224,20 @@ export {
   type SearchLadderOptions,
   type SearchLadderResult,
 } from './trade/search-ladder.js';
+
+export {
+  WELL_RECOMMENDED_MIN_SCORE,
+  calculateModTier,
+  cleanOcrModLine,
+  computeAggregatedStats,
+  evaluateWellOfSoulsOptions,
+  inferDesecratedSlotAffixType,
+  type PoE2Item,
+  type WellOfSoulsAggregatedStats,
+  type WellOfSoulsEvaluation,
+  type WellOfSoulsOption,
+  type WellOfSoulsStatDelta,
+} from './scoring/well-of-souls.js';
 
 export {
   computeFreshnessWeight,

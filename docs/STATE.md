@@ -309,7 +309,7 @@ npm run dev:overlay
   - Scripts racine dans `package.json` : `build:release` (`tsc -b` + `tauri build`) et `meta:validate` (`scripts/validate-meta-weights.ts` vérifiant `validateMetaWeights` et la couverture minimale `--min-slots`, défaut `15`).
 - **Zéro configuration pour les utilisateurs (`apps/overlay/src/services/meta-weights-bundle.ts`, `user-settings.ts`, `pricecheck-service.ts`, `SettingsDrawer.tsx`, `App.tsx`)** :
   - Fallback hors ligne embarqué : `BUNDLED_META_WEIGHTS` charge et valide `meta-weights.json` directement dans le bundle Vite de l'overlay (`tsconfig.pure.json` conservé intact dans `packages/core`).
-  - URL distante par défaut : `https://raw.githubusercontent.com/kariamoss/poe2-overlay-pricing/meta-data/meta-weights.json` dans `DEFAULT_USER_SETTINGS`, tout en restant modifiable ou vidable (chaîne vide persistée) dans `⚙ Réglages`.
+  - URL distante par défaut : `https://raw.githubusercontent.com/kariamoss/poe2-pricecheck/meta-data/meta-weights.json` dans `DEFAULT_USER_SETTINGS`, tout en restant modifiable ou vidable (chaîne vide persistée) dans `⚙ Réglages`.
 - **Garde-fous CI `meta-sync` (`apps/cli/src/meta-sync.ts`, `apps/cli/src/index.ts`, `apps/cli/test/meta-sync-ci.test.ts`)** :
   - Ajout de `--min-slots <n>` (défaut `15`) et `--ci` avec `calibrateAndWriteOutputs` et `isHttp403Error` : en mode `--ci`, un HTTP `403` (challenge Cloudflare) logue un diagnostic explicite et termine en erreur sans écraser `meta-weights.json`, et `--out` n'est écrit que si `>= minSlots` sont collectés et `validateMetaWeights` réussit.
   - `User-Agent` GGG explicite : `OAuth poe2-local-pricecheck/1.0.1 (contact: kariamoss@users.noreply.github.com)`.
@@ -346,3 +346,30 @@ npm run dev:overlay
   - Extraction automatique `owner/repo` depuis `remoteMetaWeightsUrl` (avec repli sur `DEFAULT_REMOTE_META_WEIGHTS_URL`), requête silencieuse en arrière-plan vers `https://api.github.com/repos/{owner}/{repo}/releases/latest` (`Accept: application/vnd.github+json`) via `TauriHttpTransport` avec cache local `24 h` (`github-latest-release`), comparaison SemVer stricte contre `getVersion()`.
   - Si une version strictement plus récente est publiée : badge doré discret `↑ vX.Y.Z` dans `FooterBar` (à côté de la jauge rate-limit, infobulle `Nouvelle version disponible — ouvrir la page de téléchargement`) ouvrant `html_url` via `openUrl` (`@tauri-apps/plugin-opener`), et état de version dans `⚙ Réglages` (`À jour (vX.Y.Z)` ou `Mise à jour vX.Y.Z disponible` + bouton `Télécharger`).
 - **Vérifications** : `npm run typecheck` OK, `npm test` `121/121` (`17/17` fichiers), `npm run build:overlay` OK, `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` `14/14` (`packages/core` inchangé).
+
+---
+
+## Jalon 6 — Analyseur *The Well of Souls* (`v1.1.0`) (Terminé)
+
+### Modules implémentés
+- **Détection géométrique HUD & OCR natif Windows (`apps/overlay/src-tauri/Cargo.toml`, `src/well_of_souls.rs`, `src/win32.rs`, `src/lib.rs`)** :
+  - Activation des features `windows 0.58` : `Foundation`, `Foundation_Collections`, `Globalization`, `Graphics_Imaging`, `Media_Ocr`, `Storage_Streams`, `Win32_Graphics_Dwm` (en complément de `Win32_Graphics_Gdi`).
+  - Désactivation des transitions/fondus DWM sur la fenêtre overlay au démarrage (`DwmSetWindowAttribute(..., DWMWA_TRANSITIONS_FORCEDISABLED, 1)`), coordonnées client physiques (`GetClientRect` + `ClientToScreen`), calcul du viewport HUD 16:9 (`compute_hud_viewport` / `compute_hud_viewport_for_cursor` avec ancrage ultrawide si ratio `> 1.85`) et vérification de proximité du slot Well of Souls (`x: 0.26..0.46`, `y: 0.18..0.46`, slot exact `x: 0.29..0.42`, `y: 0.20..0.44`).
+  - Commande asynchrone `scan_well_of_souls(cursor_x, cursor_y, force_scan)` : capture en mémoire uniquement du panneau Well of Souls (`x: 0.22..0.495`, `y: 0.16..0.77`) via GDI `BitBlt` + `GetDIBits` (`0` fichier disque, pré-capture + OCR avant affichage lors de `Alt+E`, ou masquage sur thread principal + `100 ms` + `DwmFlush()` × 2 avant `BitBlt` et réaffichage immédiat à `wellPanelRect.right + 14px` avant OCR), OCR natif `OcrEngine::TryCreateFromLanguage("en-US")` (repli `TryCreateFromUserProfileLanguages`), confirmation tolérante à l'infobulle PoE2 (`WELL`+`SOUL` en `yRatio < 0.26`, ou `CONFIRM` en `yRatio >= 0.82` avec `WELL` ou `>= 2` choix en `0.44..0.85`), extraction de jusqu'à `3` choix (`yRatio 0.44..0.86`, `xRatio 0.04..0.96`, fusion multi-lignes `<= 0.045`) et retour de `wellPanelRect`.
+- **Placement intelligent sans chevauchement (`src/well_of_souls.rs`, `src/lib.rs`, `src/adapters/tauri-win32.ts`)** :
+  - Ouverture directe à `wellPanelRect.right + 14px` sur `Alt+E` + verrouillage `lockedWellRectRef` / `active_well_panel_rect` lors des redimensionnements `ResizeObserver` (`resize_overlay_height`), permettant de voir simultanément le Well of Souls à gauche, l'overlay au centre-droit et l'inventaire à droite.
+- **Simulation & scoring pur des 3 choix (`packages/core/src/scoring/well-of-souls.ts`, `stat-matcher.ts`, `item-parser.ts`, `mod-ranking.ts`, `index.ts`)** :
+  - Détection native de `Desecrated Prefix` / `Desecrated Suffix` (avec ou sans `Unrevealed`) dans `item-parser.ts` (`section: 'desecrated'`, `unrevealed: true`, badge `Des P` / `Des S`).
+  - `cleanOcrModLine` (normalisation casse/ponctuation et tolérance OCR `O -> 0`, `I/l -> 1` autour des chiffres + `1 -> i` / `0 -> o` intra-mot) + `StatMatcher.matchTextFuzzy` sur `desecrated` / `explicit`.
+  - `inferDesecratedSlotAffixType`, `calculateModTier` (selon `baseType` / `itemLevel`), `classifyStatTagFamilies` et scoring exact via `scoreMod(..., metaWeights)`.
+  - Clonage `simulatedItem` remplaçant `Desecrated Prefix`/`Suffix`, recalcul `computeNormalizedProperties` et `computeAggregatedStats` (`pDPS`, `eDPS`, `DPS`, `totalLife`, `totalEleRes`, `armour`, `evasion`, `energyShield`, dégâts d'attaque, etc.), calcul des gains nets `statDeltas`, tri par `metaScore` décroissant et marquage `isRecommended: true` si `metaScore >= 2.0` (`tsconfig.pure.json` avec `types: []` conservé intact).
+- **Intégration UI & protection quota GGG (`apps/overlay/src/components/WellOfSoulsPanel.tsx`, `ItemFilterCard.tsx`, `App.tsx`, `pricecheck-service.ts`, `item-history.ts`, `styles.css`)** :
+  - Sur `Alt+E` d'un item `Desecrated`, déclenchement parallèle de `scan_well_of_souls` et du pricecheck de base ; fusion propre dans l'historique `< 1/5 >`, panneau `"Well of Souls — 3 choix détectés"` directement sous la ligne Desecrated et bouton manuel `"🔮 Scanner Well of Souls"` (`force_scan = true`).
+  - Affichage par choix : rang/étoile (`★ #1`, `#2`, `#3`), tier (`P5`, `S2`), texte, `statDeltas`, barre/badge `Poids X.Y`, prix simulé + delta (`~18 ex (+12 ex)`), auto-estimation sur `#1` uniquement (et `#2` seulement si `metaScore >= 2.8` et utilisation rate-limit `< 50 %`), bouton `"💰 Estimer"` à la demande sur les autres lignes.
+
+### Vérifications Jalon 6 (`v1.1.0`)
+- `npm run meta:validate` : OK.
+- `npm run build:core` & `npm run typecheck` (`tsc -b && tsc -p packages/core/tsconfig.pure.json && tsc -p apps/overlay/tsconfig.json`) : OK.
+- `npm test` (`vitest run`) : `128/128` tests passés (`18/18` fichiers, dont `packages/core/test/well-of-souls.test.ts`).
+- `npm run build:overlay` (`vite build`) : OK.
+- `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` : `21/21` tests Rust passés, 0 erreur, 0 warning.

@@ -9,22 +9,29 @@ import {
   type TradePriceOption,
   type TradeRarityOption,
   type TradeSearchStatus,
+  type WellOfSoulsEvaluation,
+  type WellOfSoulsOption,
 } from '@poe2-pricecheck/core';
 import { BUNDLED_META_WEIGHTS } from './services/meta-weights-bundle.js';
 import {
   checkElevationMismatch,
+  clearWellAnchor,
   copyTextToClipboard,
   getOverlayVersion,
   hideAndRefocusGame,
   hideToTray,
   openExternalReleaseUrl,
   openExternalTradeUrl,
+  positionOverlayForWell,
   resizeOverlayHeight,
+  scanWellOfSouls,
   setOnboardingActive,
   setPinned,
   showOnboardingCentered,
   type ElevationStatus,
   type ItemCapturedEvent,
+  type WellOfSoulsScanResult,
+  type WindowRect,
 } from './adapters/tauri-win32.js';
 import { EstimateBanner } from './components/EstimateBanner.js';
 import { FooterBar, type FooterCacheState } from './components/FooterBar.js';
@@ -38,6 +45,7 @@ import {
   pricecheckService,
   type PricecheckOutcome,
   type RateLimitSnapshot,
+  type WellOptionPriceEstimate,
 } from './services/pricecheck-service.js';
 import type { ReleaseCheckResult } from './services/update-checker.js';
 import { DEFAULT_USER_SETTINGS, type UserSettings } from './services/user-settings.js';
@@ -59,6 +67,7 @@ import {
   updateItemHistoryEntry,
   upsertItemHistory,
   type ItemHistoryEntry,
+  type WellOfSoulsUiState,
 } from './utils/item-history.js';
 
 const BASE_OVERLAY_WIDTH = 520;
@@ -108,11 +117,13 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [converterOpen, setConverterOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.0.2');
+  const [appVersion, setAppVersion] = useState('1.1.0');
   const [releaseInfo, setReleaseInfo] = useState<ReleaseCheckResult | null>(null);
 
   const [isPricing, setIsPricing] = useState(false);
   const [outcome, setOutcome] = useState<PricecheckOutcome | null>(null);
+  const [wellOfSouls, setWellOfSouls] = useState<WellOfSoulsUiState | null>(null);
+  const [lockedWellRect, setLockedWellRect] = useState<WindowRect | null>(null);
   const [errorBanner, setErrorBanner] = useState<{ title: string; detail: string } | null>(null);
   const [history, setHistory] = useState<ItemHistoryEntry[]>([]);
   const [historyIndex, setHistoryIndex] = useState(0);
@@ -138,7 +149,10 @@ export function App() {
   const [inspectedIndex, setInspectedIndex] = useState(0);
 
   const lastPoeHwndRef = useRef<number | null>(null);
+  const lastCursorRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const lockedWellRectRef = useRef<WindowRect | null>(null);
   const requestIdRef = useRef(0);
+  const wellReqIdRef = useRef(0);
   const historyIndexRef = useRef(historyIndex);
   historyIndexRef.current = historyIndex;
   const settingsRef = useRef(settings);
@@ -188,6 +202,16 @@ export function App() {
     [],
   );
 
+  const lockWellAnchor = useCallback((rect: WindowRect | null) => {
+    lockedWellRectRef.current = rect;
+    setLockedWellRect(rect);
+    if (rect) {
+      void positionOverlayForWell(rect);
+    } else {
+      void clearWellAnchor();
+    }
+  }, []);
+
   const restoreHistoryEntry = useCallback(
     (entry: ItemHistoryEntry) => {
       syncOutcomeToControls(
@@ -202,9 +226,11 @@ export function App() {
       setActiveFuzzyPct(entry.activeFuzzyPct);
       setIsDirty(entry.isDirty);
       setErrorBanner(entry.errorBanner);
+      setWellOfSouls(entry.wellOfSouls ?? null);
+      lockWellAnchor(entry.wellOfSouls?.wellPanelRect ?? null);
       setSettingsOpen(false);
     },
-    [syncOutcomeToControls],
+    [lockWellAnchor, syncOutcomeToControls],
   );
 
   const runSync = useCallback(async (forceRefresh: boolean) => {
@@ -251,20 +277,190 @@ export function App() {
     }
   }, []);
 
+  const updateWellOptionEstimateInState = useCallback(
+    (
+      targetRawText: string,
+      optionIndex: number,
+      estimate: WellOptionPriceEstimate,
+      applyUi: boolean,
+    ) => {
+      if (applyUi) {
+        setWellOfSouls((prev) =>
+          prev
+            ? {
+                ...prev,
+                priceEstimates: {
+                  ...prev.priceEstimates,
+                  [optionIndex]: estimate,
+                },
+              }
+            : prev,
+        );
+      }
+      setHistory((prev) => {
+        const idx = prev.findIndex((e) => e.rawText === targetRawText);
+        if (idx < 0) return prev;
+        return updateItemHistoryEntry(prev, idx, (existing) => {
+          if (!existing.wellOfSouls) return existing;
+          return {
+            ...existing,
+            wellOfSouls: {
+              ...existing.wellOfSouls,
+              priceEstimates: {
+                ...existing.wellOfSouls.priceEstimates,
+                [optionIndex]: estimate,
+              },
+            },
+          };
+        });
+      });
+    },
+    [],
+  );
+
+  const runAutoWellPricing = useCallback(
+    async (
+      reqId: number,
+      wellId: number,
+      targetOutcome: PricecheckOutcome,
+      evaluation: WellOfSoulsEvaluation,
+    ) => {
+      const opt1 = evaluation.options[0];
+      if (!opt1 || !opt1.resolved) {
+        return;
+      }
+
+      const initialSnap = pricecheckService.getRateLimitSnapshot();
+      if (initialSnap.cooldownMs > 0) {
+        return;
+      }
+
+      const rawText = targetOutcome.item.rawText;
+      const baseEx = targetOutcome.estimate?.estimatedExalted;
+      const isCurrent = () => requestIdRef.current === reqId && wellReqIdRef.current === wellId;
+
+      updateWellOptionEstimateInState(rawText, opt1.index, { status: 'loading' }, isCurrent());
+      const res1 = await pricecheckService.estimateWellOptionPrice(
+        opt1,
+        targetOutcome.searchParams,
+        baseEx,
+      );
+      updateWellOptionEstimateInState(rawText, opt1.index, res1.result, isCurrent());
+      if (isCurrent()) {
+        setRateLimit(res1.rateLimit);
+      }
+
+      // Quota guard for #2: only auto-price if metaScore >= 2.8 AND rate-limit utilization < 50%
+      const opt2 = evaluation.options[1];
+      if (
+        opt2 &&
+        opt2.resolved &&
+        opt2.metaScore >= 2.8 &&
+        res1.rateLimit.maxUtilization < 0.5 &&
+        res1.rateLimit.cooldownMs === 0
+      ) {
+        updateWellOptionEstimateInState(rawText, opt2.index, { status: 'loading' }, isCurrent());
+        const res2 = await pricecheckService.estimateWellOptionPrice(
+          opt2,
+          targetOutcome.searchParams,
+          baseEx,
+        );
+        updateWellOptionEstimateInState(rawText, opt2.index, res2.result, isCurrent());
+        if (isCurrent()) {
+          setRateLimit(res2.rateLimit);
+        }
+      }
+    },
+    [updateWellOptionEstimateInState],
+  );
+
   const runPricecheck = useCallback(
-    async (rawText: string) => {
+    async (
+      rawText: string,
+      triggerMeta?: { source: string; cursorX: number; cursorY: number },
+    ) => {
       const reqId = ++requestIdRef.current;
+      const wellId = ++wellReqIdRef.current;
       setErrorBanner(null);
       setSettingsOpen(false);
       setConverterOpen(false);
       setInspectedGroupKey(null);
+      setWellOfSouls(null);
+      lockWellAnchor(null);
       setIsPricing(true);
+
+      const shouldScanWell =
+        triggerMeta?.source === 'hotkey' && /desecrated/i.test(rawText);
+
+      const wellPromise: Promise<WellOfSoulsScanResult | null> = shouldScanWell
+        ? scanWellOfSouls(triggerMeta.cursorX, triggerMeta.cursorY, false)
+            .then((scan) => {
+              console.debug('[WellOfSouls] auto-scan:', {
+                detected: scan.detected,
+                modLines: scan.modLines,
+                rawOcrLines: scan.rawOcrLines,
+                reason: scan.reason,
+                wellPanelRect: scan.wellPanelRect,
+              });
+              if (requestIdRef.current === reqId && scan.detected && scan.wellPanelRect) {
+                lockWellAnchor(scan.wellPanelRect);
+              }
+              return scan;
+            })
+            .catch((err) => {
+              console.warn('[WellOfSouls] auto-scan failed:', err);
+              return null;
+            })
+        : Promise.resolve(null);
 
       try {
         const result = await pricecheckService.priceItem(rawText);
         if (requestIdRef.current !== reqId) {
           return;
         }
+
+        const itemHasDesecrated =
+          result.item.states.desecrated ||
+          result.item.mods.some((m) => m.section === 'desecrated' || m.unrevealed);
+
+        let wellScan = await wellPromise;
+        if (
+          !shouldScanWell &&
+          triggerMeta?.source === 'hotkey' &&
+          itemHasDesecrated
+        ) {
+          wellScan = await scanWellOfSouls(triggerMeta.cursorX, triggerMeta.cursorY, false)
+            .then((scan) => {
+              if (requestIdRef.current === reqId && scan.detected && scan.wellPanelRect) {
+                lockWellAnchor(scan.wellPanelRect);
+              }
+              return scan;
+            })
+            .catch(() => null);
+        }
+        if (requestIdRef.current !== reqId) {
+          return;
+        }
+
+        let wellState: WellOfSoulsUiState | null = null;
+        if (wellScan?.detected && itemHasDesecrated) {
+          if (wellScan.wellPanelRect) {
+            lockWellAnchor(wellScan.wellPanelRect);
+          }
+          const evaluation = pricecheckService.evaluateWellOfSouls(
+            result.item,
+            wellScan.modLines,
+          );
+          wellState = {
+            scanning: false,
+            detected: true,
+            wellPanelRect: wellScan.wellPanelRect,
+            evaluation,
+            priceEstimates: {},
+            ...(wellScan.reason ? { notice: wellScan.reason } : {}),
+          };
+        }
+
         const initialRows = buildInitialFilterRows(
           result.item,
           result.ranking,
@@ -272,28 +468,43 @@ export function App() {
           result.searchParams.fuzzyPct,
         );
         const initialTolerance = fuzzyPctToTolerancePreset(result.searchParams.fuzzyPct);
-        const newEntry: ItemHistoryEntry = {
-          rawText,
-          outcome: result,
-          filterRows: initialRows,
-          activeSelection: 'auto',
-          activeTolerance: initialTolerance,
-          priceOption: result.searchParams.priceOption,
-          status: result.searchParams.status,
-          indexed: result.searchParams.indexed,
-          activeFuzzyPct: result.searchParams.fuzzyPct,
-          isDirty: false,
-          errorBanner: null,
-        };
-        setHistory((prev) => upsertItemHistory(prev, newEntry));
+        setHistory((prev) => {
+          const existing = prev.find((e) => e.rawText === rawText);
+          const mergedWell =
+            triggerMeta?.source === 'hotkey'
+              ? wellState
+              : (wellState ?? existing?.wellOfSouls ?? null);
+          const newEntry: ItemHistoryEntry = {
+            rawText,
+            outcome: result,
+            filterRows: initialRows,
+            activeSelection: 'auto',
+            activeTolerance: initialTolerance,
+            priceOption: result.searchParams.priceOption,
+            status: result.searchParams.status,
+            indexed: result.searchParams.indexed,
+            activeFuzzyPct: result.searchParams.fuzzyPct,
+            isDirty: false,
+            errorBanner: null,
+            wellOfSouls: mergedWell,
+          };
+          return upsertItemHistory(prev, newEntry);
+        });
         setHistoryIndex(0);
+        setWellOfSouls(wellState);
         syncOutcomeToControls(result, 'auto', initialTolerance, initialRows);
+
+        if (wellState?.evaluation) {
+          void runAutoWellPricing(reqId, wellId, result, wellState.evaluation);
+        }
       } catch (err) {
         if (requestIdRef.current !== reqId) {
           return;
         }
         setOutcome(null);
         setFilterRows([]);
+        setWellOfSouls(null);
+        lockWellAnchor(null);
         setRateLimit(pricecheckService.getRateLimitSnapshot());
         setErrorBanner(formatErrorMessage(err));
       } finally {
@@ -302,7 +513,7 @@ export function App() {
         }
       }
     },
-    [syncOutcomeToControls],
+    [lockWellAnchor, runAutoWellPricing, syncOutcomeToControls],
   );
 
   const handleRerunSearch = useCallback(
@@ -418,6 +629,130 @@ export function App() {
     ],
   );
 
+  const handleScanWellOfSouls = useCallback(async () => {
+    if (!outcome) return;
+    const reqId = requestIdRef.current;
+    const wellId = ++wellReqIdRef.current;
+    const targetRawText = outcome.item.rawText;
+
+    setWellOfSouls({
+      scanning: true,
+      detected: false,
+      evaluation: null,
+      priceEstimates: {},
+    });
+
+    try {
+      const scan = await scanWellOfSouls(
+        lastCursorRef.current.x,
+        lastCursorRef.current.y,
+        true,
+      );
+      console.debug('[WellOfSouls] manual-scan:', {
+        detected: scan.detected,
+        modLines: scan.modLines,
+        rawOcrLines: scan.rawOcrLines,
+        reason: scan.reason,
+        wellPanelRect: scan.wellPanelRect,
+      });
+      if (requestIdRef.current !== reqId || wellReqIdRef.current !== wellId) {
+        return;
+      }
+      if (!scan.detected) {
+        const ocrSummary =
+          scan.rawOcrLines.length > 0
+            ? `Lignes OCR (${scan.rawOcrLines.length}) : ${scan.rawOcrLines
+                .slice(0, 6)
+                .map((l) => `[${l.yRatio.toFixed(2)}] ${l.text}`)
+                .join(' · ')}`
+            : 'Aucune ligne OCR détectée dans la zone Well of Souls.';
+        const reasonMsg = scan.reason ?? 'Panneau Well of Souls non détecté à l’écran.';
+        const failedState: WellOfSoulsUiState = {
+          scanning: false,
+          detected: false,
+          evaluation: null,
+          priceEstimates: {},
+          notice: reasonMsg,
+          diagnosticTooltip: `${reasonMsg}\n${ocrSummary}`,
+        };
+        setWellOfSouls(failedState);
+        return;
+      }
+
+      if (scan.wellPanelRect) {
+        lockWellAnchor(scan.wellPanelRect);
+      }
+
+      const evaluation = pricecheckService.evaluateWellOfSouls(outcome.item, scan.modLines);
+      const nextState: WellOfSoulsUiState = {
+        scanning: false,
+        detected: true,
+        wellPanelRect: scan.wellPanelRect,
+        evaluation,
+        priceEstimates: {},
+        ...(scan.reason ? { notice: scan.reason } : {}),
+      };
+      setWellOfSouls(nextState);
+      setHistory((prev) => {
+        const idx = prev.findIndex((e) => e.rawText === targetRawText);
+        if (idx < 0) return prev;
+        return updateItemHistoryEntry(prev, idx, (existing) => ({
+          ...existing,
+          wellOfSouls: nextState,
+        }));
+      });
+
+      if (evaluation) {
+        void runAutoWellPricing(reqId, wellId, outcome, evaluation);
+      }
+    } catch (err) {
+      if (requestIdRef.current !== reqId || wellReqIdRef.current !== wellId) {
+        return;
+      }
+      setWellOfSouls({
+        scanning: false,
+        detected: false,
+        evaluation: null,
+        priceEstimates: {},
+        notice: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }, [outcome, lockWellAnchor, runAutoWellPricing]);
+
+  const handleEstimateWellOption = useCallback(
+    async (opt: WellOfSoulsOption) => {
+      if (!outcome) return;
+      const reqId = requestIdRef.current;
+      const wellId = wellReqIdRef.current;
+      const targetRawText = outcome.item.rawText;
+      const isCurrent = () => requestIdRef.current === reqId && wellReqIdRef.current === wellId;
+
+      updateWellOptionEstimateInState(targetRawText, opt.index, { status: 'loading' }, isCurrent());
+      const res = await pricecheckService.estimateWellOptionPrice(
+        opt,
+        {
+          status,
+          priceOption,
+          indexed,
+          fuzzyPct: activeFuzzyPct,
+        },
+        outcome.estimate?.estimatedExalted,
+      );
+      updateWellOptionEstimateInState(targetRawText, opt.index, res.result, isCurrent());
+      if (isCurrent()) {
+        setRateLimit(res.rateLimit);
+      }
+    },
+    [
+      activeFuzzyPct,
+      indexed,
+      outcome,
+      priceOption,
+      status,
+      updateWellOptionEstimateInState,
+    ],
+  );
+
   const handleNavigateHistory = useCallback(
     (nextIndex: number) => {
       if (nextIndex < 0 || nextIndex >= history.length || nextIndex === historyIndex) {
@@ -446,6 +781,7 @@ export function App() {
             activeFuzzyPct,
             isDirty,
             errorBanner,
+            wellOfSouls,
           })),
         );
       }
@@ -467,6 +803,7 @@ export function App() {
       priceOption,
       restoreHistoryEntry,
       status,
+      wellOfSouls,
     ],
   );
 
@@ -487,8 +824,9 @@ export function App() {
       }
       return;
     }
+    lockWellAnchor(null);
     void hideAndRefocusGame(lastPoeHwndRef.current);
-  }, [onboardingOpen, outcome]);
+  }, [lockWellAnchor, onboardingOpen, outcome]);
 
   const handleCompleteOnboarding = useCallback(() => {
     setOnboardingOpen(false);
@@ -779,7 +1117,7 @@ export function App() {
         const minDrawerHeight = settingsOpen ? 460 : inspectedGroup ? 410 : 320;
         const desiredHeight = Math.ceil(Math.max(contentHeight, minDrawerHeight));
         const desiredWidth = Math.round(BASE_OVERLAY_WIDTH * settings.uiScale);
-        void resizeOverlayHeight(desiredHeight, desiredWidth);
+        void resizeOverlayHeight(desiredHeight, desiredWidth, lockedWellRectRef.current);
       });
     };
 
@@ -801,6 +1139,8 @@ export function App() {
     outcome,
     isPricing,
     errorBanner,
+    wellOfSouls,
+    lockedWellRect,
   ]);
 
   // Boot: background cache load, UAC check, app version & silent GitHub Releases check
@@ -893,6 +1233,7 @@ export function App() {
           const payload = event.payload;
           setElevation(payload.elevation);
           lastPoeHwndRef.current = payload.capture.poeHwnd;
+          lastCursorRef.current = { x: payload.capture.cursorX, y: payload.capture.cursorY };
 
           setOnboardingOpen(false);
           void setOnboardingActive(false);
@@ -905,6 +1246,7 @@ export function App() {
           if (!payload.capture.ok || !payload.capture.rawText.trim()) {
             setConverterOpen(false);
             setOutcome(null);
+            setWellOfSouls(null);
             setFilterRows([]);
             setIsPricing(false);
             setErrorBanner({
@@ -916,7 +1258,11 @@ export function App() {
             return;
           }
 
-          void runPricecheck(payload.capture.rawText);
+          void runPricecheck(payload.capture.rawText, {
+            source: payload.source,
+            cursorX: payload.capture.cursorX,
+            cursorY: payload.capture.cursorY,
+          });
         });
         unlisteners.push(unlistenCapture);
 
@@ -1059,6 +1405,10 @@ export function App() {
                   activeTolerance={activeTolerance}
                   isDirty={isDirty}
                   isPricing={isPricing}
+                  wellOfSouls={wellOfSouls}
+                  onScanWellOfSouls={() => void handleScanWellOfSouls()}
+                  onEstimateWellOption={(opt) => void handleEstimateWellOption(opt)}
+                  onOpenWellTrade={handleOpenTrade}
                   onToggleRow={handleToggleRow}
                   onChangeBound={handleChangeBound}
                   onChangeRarity={handleChangeRarity}
