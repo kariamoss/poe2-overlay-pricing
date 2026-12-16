@@ -42,6 +42,7 @@
 * **Équipement & Bijoux** : armes (pDPS, eDPS, DPS, APS, Crit normalisés à 20 % de qualité), armures, carquois, anneaux, amulettes, ceintures et joyaux.
 * **Uniques & Devises** : estimation directe des orbes, fragments et objets uniques (y compris les petits uniques listés en *Alchemy*).
 * **Endgame PoE2** : prise en charge des **Waystones** (Tier, Corrupted, Pack Size, Rarity, Revives…), **Precursor Tablets**, **Reliques Sanctum** et **Charms**.
+* **Analyseur de Faveurs Ritual** : valorisation instantanée des **Omens**, clés (`An Audience with the King`, `Head of the King`, `Call of the Shadows`) et piles via `poe.ninja` (`0` requête Trade2), détection automatique du coût en **Tribute** (presse-papiers + OCR Windows ciblé, ou saisie rapide en 1 seconde), calcul `ex / 1 000 Tribute`, verdict adapté au taux `Divine/Exalted` (`Jackpot`, `Rentable`, `Moyen`, `Skip`) et estimation du coût de **Defer** (avec option *Patient Devotion*).
 * **Analyseur *The Well of Souls* (`Desecrated`)** : lors d'un `Alt + E` sur un objet *Desecrated* dans le panneau *The Well of Souls* (ou via le bouton `🔮 Scanner Well of Souls`), lecture OCR Windows locale des 3 choix proposés, placement automatique de l'overlay à droite du panneau sans masquer les boutons ni l'inventaire, classement par poids méta avec gains de stats (`+42 Vie`, `+14 eDPS`…) et estimation de prix simulée respectueuse des limites GGG (`★ #1` automatique, autres choix à la demande).
 
 ---
@@ -84,6 +85,7 @@ L'application reste discrètement accessible dans la zone de notification Window
 * **Échelle de l'interface** : ajustez la taille du texte (`90%`, `100%`, `115%`, `130%`) selon la résolution de votre écran.
 * **Style visuel** : choisissez entre le style natif **PoE2 (Fontin)** ou un style **Moderne (Sans-serif)**.
 * **Tolérance par défaut** : choisissez la marge appliquée automatiquement à l'ouverture (`Exact 0%`, `-5%`, `-10%` ou `-15%`).
+* **Patient Devotion (Ritual)** : divise par deux l'estimation du coût de Deferral Ritual (`×0.5`) si vous avez activé la passive Atlas correspondante.
 * **Filtre de devise** : affiche toutes les devises par défaut, avec possibilité de restreindre à `Ex/Div`, `Ex` ou `Div`.
 * **Poids de méta** : mis à jour automatiquement toutes les 24 h en arrière-plan pour suivre la méta de la ligue en cours (possibilité aussi de forcer la mise à jour ou d'importer un fichier personnalisé).
 * **Alerte de mise à jour** : vérification silencieuse toutes les 24 h des nouvelles versions sur GitHub Releases (badge discret `↑ vX.Y.Z` en pied de page et lien de téléchargement dans `⚙ Réglages`, plus lien *Revoir le guide rapide*).

@@ -477,3 +477,104 @@ npm run dev:overlay
   - `npm test` : `151/151` tests passés (`21/21` fichiers).
   - `npm run build:overlay` : OK.
   - `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` : `25/25` tests Rust passés, 0 warning.
+
+---
+
+## Jalon 9 — Analyseur de rentabilité des Faveurs Ritual (`ex / 1 000 Tribute`, poe.ninja multi-catégories, OCR ciblé) (Terminé)
+
+### Modules implémentés
+- **Moteur pur de rentabilité Ritual (`packages/core/src/scoring/ritual.ts`, `index.ts`)** :
+  - `parseRitualTributeFromClipboard(rawText)` : extraction tolérante des coûts Tribute/Defer depuis le texte `Ctrl+C` (`"Cost: 2,450 Tribute"`, `"Tribute Cost: 2450"`, `"12 400 Tribute"`, `"Deferral Cost: 368"`) en ignorant les coûts de Mana/Life des gemmes (`tsconfig.pure.json` avec `types: []` conservé intact).
+  - `evaluateRitualFavour(input)` : calcule `totalValueEx = unitPriceEx * stackSize`, `exPer1kTribute`, `divPer1kTribute`, `estimatedDeferCost` (`deferCost ?? ceil(tributeCost * 0.15 * deferCostMultiplier)`), `affordability` (`'buy' | 'defer_only' | 'cannot_afford' | 'unknown'`), `verdict` indexé dynamiquement sur `divToExRate` (`'jackpot' | 'profitable' | 'marginal' | 'skip'`) et `recommendation` courte en français.
+- **Couverture ressources Ritual & piles `poe.ninja` (`packages/core/src/parser/item-parser.ts`, `trade/query-builder.ts`, `data/currency-rates.ts`, `index.ts`)** :
+  - `item-parser.ts` : support `Stack Size: X/Y` (et `X` seul), mapping `misc map items` / `vault keys` et détection des Omens et clés/fragments Ritual (`An Audience with the King`, `Head of the King`, `Call of the Shadows`).
+  - `query-builder.ts` : inclusion de `map.bosskey` et `map.breachstone` (en plus de `currency*` et `map.fragment`) dans `isDirectCurrencyItem` pour valoriser les clés/fragments Ritual avec `0` requête Trade2.
+  - `currency-rates.ts` : extension de `buildCurrencyAliasMap` à toutes les catégories d'échange de `trade2-data-static.json` (`Ritual`, `Fragments`, `Essences`, `Runes`, `Delirium`, `Breach`, `Abyss`, etc.), fallback slugifié dans `normalizeCurrencyId` (`"Omen of Whittling"` → `"omen-of-whittling"`) et chargement enrichi de `CurrencyRatesLoader` sur `DEFAULT_POE_NINJA_EXCHANGE_TYPES` (`Currency`, `Ritual`, `Fragments`, `Essences`, `Runes`, `Delirium`, `Breach`, `Abyss`) avec mise à niveau automatique des caches pré-Jalon 9.
+- **Détection & OCR ciblé côté Rust (`apps/overlay/src-tauri/src/ritual.rs`, `lib.rs`, `apps/overlay/src/adapters/tauri-win32.ts`)** :
+  - Réutilisation directe de `well_of_souls::{capture_screen_rect_bgra, ocr_bgra_bitmap, compute_hud_viewport}` et `win32::flush_dwm_twice`, plus factorisation de `capture_with_overlay_hidden` dans `lib.rs`.
+  - Pré-capture bitmap rapide sur `Alt+E` (`PendingRitualCapture`) si le curseur est dans la zone Ritual (`x: 0.04..0.60`, `y: 0.12..0.86`, excluant inventaire et barre de skills) hors Well of Souls, puis commande asynchrone `scan_ritual_tribute(cursor_x, cursor_y, force_scan)` confirmant l'écran Ritual (`RITUAL` / `FAVOUR` / `DEFER` / `REROLL` / `TRIBUTE` / `OFFER`) et extrayant `tributeCost` (filtré `10..=100_000`, tolérant `O→0`, `I/l→1`, virgules/espaces milliers), `deferCost` et `availableTribute`.
+- **Intégration UI compacte & réglages (`apps/overlay/src/components/RitualFavourBanner.tsx`, `Icons.tsx`, `SettingsDrawer.tsx`, `user-settings.ts`, `item-history.ts`, `App.tsx`, `styles.css`)** :
+  - Exécution parallèle `parseRitualTributeFromClipboard` + `scanRitualTribute` lors de `Alt+E` (hors Well of Souls) et intégration dans l'historique `< 1/5 >`.
+  - Composant `RitualFavourBanner` (style PoE2 obsidienne/or, SVG monochromes uniquement) affiché sous `EstimateBanner` : coût Tribute cliquable pour édition instantanée, mini champ `"Tribute : [___]"` si l'OCR n'a pas lu le chiffre, détail de pile (`5 × 9 ex = 45 ex`), ratio `X.X ex / 1k`, badge verdict coloré, coût Defer estimé et solde disponible.
+  - Ajout du réglage `ritualPatientDevotion` (`"Patient Devotion (-50% coût Defer Ritual)"`, défaut `false`) dans `user-settings.ts` et `SettingsDrawer.tsx`.
+
+### Vérifications Jalon 9
+- `packages/core/test/ritual.test.ts` (`7` tests), `apps/overlay/test/user-settings.test.ts` (`5` tests) et `ritual::tests` (`4` tests Rust).
+- `npm run build:core` : OK.
+- `npm run typecheck` (`tsc -b && tsc -p packages/core/tsconfig.pure.json && tsc -p apps/overlay/tsconfig.json`) : OK.
+- `npm test` (`vitest run`) : `159/159` tests passés (`22/22` fichiers).
+- `npm run build:overlay` (`vite build`) : OK.
+- `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` : `29/29` tests Rust passés, 0 warning.
+
+---
+
+### Passe UI/UX — Allègement carte principale & quota Trade2 dynamique (`apps/overlay/src/` & `affix-summary.ts`) (Terminée)
+- **Quota Trade2 dynamique & lisible (`apps/overlay/src/utils/rate-limit-display.ts`, `services/pricecheck-service.ts`, `components/FooterBar.tsx`, `styles.css`, `apps/overlay/test/rate-limit-display.test.ts`)** :
+  - Décroissance locale côté frontend basée sur `lastHttpAtMs` / `capturedAtMs` et la durée de chaque fenêtre (`4s`, `10s`, `12s`, `60s`, `300s`, `21600s`) afin que les paliers courts retombent à `0` à expiration sans appel HTTP supplémentaire.
+  - Simplification de la jauge pied de page : `< 50 %` → pastille/barre verte discrète + `"API"`, `50–79 %` → barre ambre + `"XX%"`, `>= 80 %` ou cooldown actif → barre rouge + `"Pause Xs"` ou `"hits/maxHits"`.
+  - Infobulle réécrite en français clair (sans préfixe technique `ip`, durées `4s` / `10s` / `12s` / `1 min` / `5 min` / `6 h`, ligne de résumé `"API Trade2 disponible (X/Y recherches restantes sur 10s)"` ou `"Quota presque atteint — attendre X s"`, lignes `"Recherches"` et `"Détails"`).
+  - Déplacement du bouton rafraîchissement (`↻`) à gauche du pied de page juste à côté de `"1 div = XXX ex"`.
+- **Affix Balance contextuel (`packages/core/src/scoring/affix-summary.ts`, `apps/overlay/src/services/user-settings.ts`, `SettingsDrawer.tsx`, `HeaderBar.tsx`, `ItemFilterCard.tsx`, `App.tsx`)** :
+  - Exclusion stricte des items `Corrupted`, `Double Corrupted` et `Mirrored` dans `computeAffixBalance` (`null`).
+  - Remplacement par défaut de la barre pleine largeur dans `ItemFilterCard` par une micro-pastille `XP/YS` dans le sous-titre de `HeaderBar` avec détail complet en infobulle, et ajout du toggle `"Afficher la barre Préfixes/Suffixes détaillée"` dans `⚙ Réglages` (désactivé par défaut ; barre complète affichée si activé ou lorsqu'un panneau Well of Souls est actif).
+- **Compacité en-tête, grille de filtres & badges Fractured (`HeaderBar.tsx`, `ItemFilterCard.tsx`, `filter-state.ts`, `styles.css`)** :
+  - Compactage des badges d'état (`Corrupted`, `Fractured`, `Desecrated`) et troncature fluide du sous-titre pour tenir sur la 2e ligne.
+  - Libellé court `"Non-Unique"` (infobulle `"Filtre de rareté"`), masquage des bornes numériques sur filtres décochés et compacité accrue des puces de la grille de métadonnées pour éviter le débordement orphelin sur une 3e ligne.
+  - Affichage du tier sur les badges `Fractured` (`Frac P4`, `Frac S8`, etc.) sur le même modèle que `Des S8`.
+- **Vérifications** : `npm run build:core` OK, `npm run typecheck` OK, `npm test` `162/162` (`23/23` fichiers), `npm run build:overlay` OK.
+
+---
+
+### Passe UI/UX 2 — Lisibilité MARCHÉ & Aperçu comparatif côte à côte (`apps/overlay/src/` & `src-tauri/`) (Terminée)
+- **Lisibilité des paliers `MARCHÉ` (`apps/overlay/src/utils/filter-state.ts`, `components/MarketListings.tsx`, `styles.css`)** :
+  - Micro-barre de volume discrète en arrière-plan proportionnelle à `count / totalAffiché`, filet vertical doré (`2 px`) sur le palier correspondant à l'estimation médiane (`findMedianGroupKey`), et tri des entrées de chaque palier du plus récent au plus ancien.
+  - Détection locale des anomalies (0 requête en plus) : indicateur ambre + infobulle sur les paliers `>= 2` offres provenant d'un unique compte vendeur (`isSingleSellerCluster`), et atténuation d'opacité + infobulle sur les offres isolées `< 40 %` de l'estimation âgées de `>= 2 h` (`isUnderpricedAnomaly`).
+  - Pastilles de fraîcheur harmonisées (`< 30m` vert, `30m–6h` or, `6h–24h` ambre sourd, `> 24h` gris atténué) et bouton copie directe `~b/o X divine/exalted/chaos` (`boNote`) avec feedback `✓` et infobulle distinguant le tag de prix coffre du whisper.
+- **Aperçu comparatif côte à côte sur `👁` (`apps/overlay/src-tauri/src/win32.rs`, `lib.rs`, `src/adapters/tauri-win32.ts`, `utils/item-comparison.ts`, `components/ListingInspector.tsx`, `App.tsx`, `styles.css`)** :
+  - Expansion horizontale transparente côté Rust (`set_inspector_layout` + `compute_inspector_open_layout` / `compute_inspector_close_x`) plaçant le popover à droite ou à gauche selon l'espace écran (et évitant le panneau Well of Souls) sans recouvrir la carte principale ni augmenter sa hauteur ; persistance au survol avec pont de `8 px` + épinglage au clic.
+  - Barre de comparaison rapide (`computeListingComparison`) en haut de l'aperçu : écarts `pDPS` / `eDPS` / `DPS` / `APS` sur armes ou `Vie` / `Ele Res` / `Armour` / `Évasion` / `ES` sur équipements/bijoux (stats pertinentes `> 0` uniquement) + écarts d'état (`Corrupted` vs `Non-Corrupted`, slots ouverts via `extendedMods`, `iLvl`).
+  - Navigation multi-offres `< 1/N >` par flèches et molette sur le popover, avec âge exact (`formatAgeExact`) et nom du compte vendeur.
+- **Vérifications** : `apps/overlay/test/filter-state.test.ts` (`5` tests), `item-comparison.test.ts` (`2` tests), `win32::tests::side_by_side_inspector_picks_side_by_available_space_and_restores_x` ; `npm run build:core` OK, `npm run typecheck` OK, `npm test` `165/165` (`24/24` fichiers), `npm run build:overlay` OK, `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` `30/30` OK.
+
+---
+
+### Refactor inspecteur — Fenêtre Tauri secondaire pré-créée (`inspector`) (Terminé)
+- **Fenêtre secondaire pré-créée & placement Win32 (`apps/overlay/src-tauri/tauri.conf.json`, `capabilities/default.json`, `src/win32.rs`, `src/lib.rs`)** :
+  - Déclaration d'une seconde fenêtre WebView cachée au démarrage (`label: "inspector"`, `url: "index.html?window=inspector"`, `decorations: false`, `transparent: true`, `alwaysOnTop: true`, `skipTaskbar: true`, `resizable: false`, `shadow: false`, `visible: false`, `focus: false`), avec `DWMWA_TRANSITIONS_FORCEDISABLED` appliqué dès le `.setup()` comme sur `main`.
+  - Suppression complète de l'élargissement de `main` (`set_inspector_layout`, `reset_inspector_layout_internal`, `get_inspector_preferred_side`, `InspectorWindowLayout`) : `main` garde une géométrie fixe en toutes circonstances (éliminant la désynchronisation DWM / repaint GPU WebView2 à l'ouverture gauche).
+  - Nouvelles commandes `show_inspector_window(height_logical, anchor_y_offset_logical, width_logical?)` et `hide_inspector_window()` : lecture du rectangle courant de `main` et du `work_area` via `MonitorFromWindow`, calcul pur (`compute_inspector_window_rect`) plaçant `inspector` à droite (`main.right + gap + w <= work_area.right`) ou à gauche (`main.left - gap - w`) avec clamping vertical (`work_area ± 8 px`), application taille + position en un unique `SetWindowPos(..., SWP_NOZORDER | SWP_NOACTIVATE)` suivie de `ShowWindow(SW_SHOWNA)`.
+  - Cycle de vie & garde-fou focus : masquage automatique de `inspector` lors du masquage, fermeture, déplacement (`WindowEvent::Moved`) de `main` ou d'un nouveau `Alt+E` ; lors de `Focused(false)`, vérification après `35 ms` du HWND au premier plan (`get_foreground_hwnd_raw`) et du focus sur `main` et `inspector` pour éviter la fermeture de l'overlay lors d'un clic dans `inspector`.
+- **Point d'entrée dédié & coordination multi-fenêtres (`apps/overlay/src/main.tsx`, `InspectorWindowApp.tsx`, `components/ListingInspector.tsx`, `components/MarketListings.tsx`, `adapters/tauri-win32.ts`, `App.tsx`, `styles.css`)** :
+  - Routage dans `main.tsx` (`?window=inspector` -> `<InspectorWindowApp />`), écoute de `inspector:update`, mesure réelle du panneau via `requestAnimationFrame` avant `showInspectorWindow` (zéro flash), navigation `< 1/N >` + molette, copie `~b/o` (`✓`), fermeture `✕` / `Escape` (`inspector:closed`).
+  - Suppression de `<ListingInspector>` et des classes d'expansion horizontale dans `App.tsx` / `styles.css` ; pont de survol de `200 ms` piloté par `inspector:hover` (`{ hovering: true | false }`) et épinglage au clic.
+- **Vérifications** : test Rust `win32::tests::compute_inspector_window_rect_places_right_or_left_and_clamps_vertically` ; `npm run typecheck` OK, `npm test` `165/165` (`24/24` fichiers) OK, `npm run build:overlay` OK, `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` `30/30` OK.
+
+### Correctif hauteur naturelle & alignement vertical de l'inspecteur (`inspector`) (Terminé)
+- **Mesure hors-contrainte côté React/CSS (`apps/overlay/src/InspectorWindowApp.tsx`, `components/ListingInspector.tsx`, `styles.css`)** :
+  - Structuration de la carte en flex vertical (`height: 100%; max-height: 100vh`) avec `.inspector-header`, `.inspector-diff-bar`, `.inspector-cartouche` et `.inspector-meta-footer` fixes (`flex-shrink: 0`), et uniquement `.inspector-body` scrollable (`flex: 1 1 auto; min-height: 0; overflow-y: auto`) contenant `.inspector-body-content`.
+  - Remplacement de `panel.scrollHeight` / plafond `760 px` par `measureInspectorNaturalHeight` (somme des sections fixes + hauteur non contrainte de `.inspector-body-content` + paddings/bordures), recalculé à chaque changement de `payload` ou d'index (`< 1/N >` / molette).
+- **Placement vertical intelligent côté Rust (`apps/overlay/src-tauri/src/win32.rs`, `lib.rs`)** :
+  - `compute_inspector_bounds` aligne par défaut le haut de `inspector` sur `main.top`, plafonne `final_height` à `natural_height_px.clamp(140, (work_area.height - 16).max(160))`, abaisse `y` juste assez sur les items très courts pour couvrir `eye_y + 24 px`, puis clamp dans `work_area` (`± 8 px`) sans plafond artificiel à `820 px` dans `show_inspector_window`.
+- **Vérifications** : test Rust `win32::tests::compute_inspector_bounds_handles_normal_tall_short_and_giant_items` (4 cas) ; `npm run typecheck` OK, `npm test` `165/165` (`24/24` fichiers) OK, `npm run build:overlay` OK, `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` `30/30` OK.
+
+---
+
+### Refonte miroir de l'inspecteur & diff affixe par affixe (`packages/core/` & `apps/overlay/src/`) (Terminé)
+- **Moteur pur de comparaison d'affixes (`packages/core/src/scoring/listing-compare.ts`, `trade/trade-client.ts`, `index.ts`)** :
+  - Préservation de `desecrated` et `runeSockets` dans `TradeListingItemDetails` en complément des tableaux typés (`implicitMods`, `enchantMods`, `fracturedMods`, `explicitMods`, `desecratedMods`, `craftedMods`, `runeMods`) et des tiers `extendedMods` issus de `/fetch`.
+  - Implémentation de `compareListingMods(referenceItem, listing, statMatcher, metaWeights?)` : appariement par `statId`/`baseStatId` canonique dans des catégories compatibles (`explicit`/`fractured`/`desecrated`/`crafted` ensemble, `rune`, `implicit`, `enchant` séparés), extraction numérique y compris moyenne `(min+max)/2` sur plages `Adds X to Y`, gestion des stats `reduced` bénéfiques/coûts, pilules `delta` (`+15%`, `-2%`, `+0.5`, `=`), détection `highValue` (`metaScore >= 2.5`) sur les `extraMods`, tri `matchedMods` dans l'ordre exact de `referenceItem` et extraction de `missingKeyMods` (2 max).
+- **Refonte miroir de `ListingInspector.tsx` (`apps/overlay/src/components/ListingInspector.tsx`, `utils/item-comparison.ts`, `services/pricecheck-service.ts`, `adapters/tauri-win32.ts`, `App.tsx`, `InspectorWindowApp.tsx`, `styles.css`)** :
+  - Suppression de l'infobulle PoE2 centrée au profit de la structure exacte de `main` : en-tête miroir (`Nom` + `Base · iLvl X (+Y)` + badges compacts `Non-Corrupted`/`Corrupted`, `Fractured`, `Desecrated`, `Q+20%` + `✕`), bloc Prix (`displayPrice` · `ex` + `~b/o`) & Navigation (`< 1/N >`), grille de stats compacte (`pDPS`, `eDPS`, `DPS`, `APS`, `Crit`, `Runes` ou `Vie`, `Ele Res`, `Armour`, `Évasion`, `ES`, `Spirit` avec `(+/-)` colorés), puis liste d'affixes alignée à gauche avec badges (`Imp`, `Frac`, `P#`/`S#`, `Des`, `Rune`), pilules d'écart à droite, séparateur `"Autres mods du concurrent"`, ligne `Manque : ...` et pied de carte `Âge` / `Vendeur`.
+  - Pré-calcul des comparaisons `compareListingMods` dans `App.tsx` via `pricecheckService.getStatMatcher()` avant émission `inspector:update` (zéro transfert du catalogue de stats vers la fenêtre `inspector`), avec recalcul instantané de hauteur naturelle à chaque changement `< 1/N >`.
+- **Vérifications** : `packages/core/test/listing-compare.test.ts` (`3` tests) ; `npm run build:core` OK, `npm run typecheck` OK, `npm test` `168/168` (`25/25` fichiers) OK, `npm run build:overlay` OK.
+
+### Ajustements visuels & alignement horizontal des affixes (Terminé)
+- **Alignement horizontal des deux listes d'affixes (`apps/overlay/src/App.tsx`, `InspectorWindowApp.tsx`, `adapters/tauri-win32.ts`, `src-tauri/src/win32.rs`, `lib.rs`)** :
+  - Mesure de `mainModsTopLogical` (`.mods-list`) transmise dans `inspector:update` et calcul de `desiredOffsetYLogical = mainModsTopLogical - inspectorModsTopLogical` après remise à zéro de `.inspector-body.scrollTop` avant appel `show_inspector_window`.
+  - `compute_inspector_bounds` démarre désormais à `y = main_rect.top + desired_offset_y_px` tout en conservant le garde-fou bouton `👁` et le clamping écran (`work_area ± 8 px`).
+- **Typage réel, sobriété & compacité (`packages/core/src/scoring/listing-compare.ts`, `apps/overlay/src/components/ListingInspector.tsx`, `ItemFilterCard.tsx`, `styles.css`)** :
+  - Conservation stricte de la source (`Imp`, `Frac`, `Des`, `Rune`, `Ench` + `P#`/`S#` si `extended.mods` disponible) ; suppression du badge texte `"Mod"` sur les explicites non tiérés au profit d'une micro-puce `4 px` (`.mod-bullet-dot`).
+  - Suppression des barres jaunes et des étoiles `★` sur `extraMods`, relèvement du seuil `highValue` (`>= 4.0` ou mods majeurs `+Level of Skills` / `Spirit` / `Movement Speed`), allégement des écarts à droite (`mod-diff-pill` sans bordure, simple `=` gris), masquage du badge `Non-Corrupted` lorsque les deux objets sont non-corrompus, et masquage des diffs `(0)` / compacité de la grille de stats.
+  - Ajout de `formatShortMissingModLabel` sur `missingKeyMods` (max `3` labels courts de `2-3` mots sans plages `(min-max)`).
+  - Masquage du champ `max` vide (`.bound-input-max-empty`) sur les puces actives de `ItemFilterCard.tsx` tant qu'il n'est ni renseigné ni survolé/focalisé.
+- **Vérifications** : `packages/core/test/listing-compare.test.ts` (`4` tests), `win32::tests::compute_inspector_bounds_handles_normal_tall_short_and_giant_items` ; `npm run build:core` OK, `npm run typecheck` OK, `npm test` `169/169` (`25/25` fichiers) OK, `npm run build:overlay` OK, `cargo test --manifest-path apps/overlay/src-tauri/Cargo.toml` `30/30` OK.
