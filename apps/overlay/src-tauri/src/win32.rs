@@ -252,6 +252,150 @@ pub fn clamp_overlay_position_to_bounds(
     (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
 }
 
+pub const AUTOSTART_VALUE_NAME: &str = "PoE2LocalPricecheck";
+pub const AUTOSTART_CLI_FLAG: &str = "--autostart";
+pub const TRAY_TOOLTIP_ACTIVE: &str = "PoE2 Pricecheck — Prêt (Alt+E)";
+pub const TRAY_TOOLTIP_STANDBY: &str = "PoE2 Pricecheck — En veille (en attente de PoE2)";
+pub const TRAY_STATUS_ACTIVE: &str = "PoE2 détecté (Actif)";
+pub const TRAY_STATUS_STANDBY: &str = "En veille (PoE2 fermé)";
+
+/// Formats the Windows Run registry command `"<exe_path>" --autostart` safely.
+pub fn format_autostart_command(exe_path: &str) -> String {
+    let mut cleaned = exe_path.trim();
+    if cleaned.len() >= 2 && cleaned.starts_with('"') && cleaned.ends_with('"') {
+        cleaned = &cleaned[1..cleaned.len() - 1];
+    }
+    if let Some(stripped) = cleaned.strip_prefix(r"\\?\") {
+        cleaned = stripped;
+    }
+    format!("\"{cleaned}\" {AUTOSTART_CLI_FLAG}")
+}
+
+/// Checks whether `--autostart` is present in CLI arguments.
+pub fn has_autostart_arg<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter()
+        .any(|arg| arg.as_ref().trim() == AUTOSTART_CLI_FLAG)
+}
+
+/// Checks whether a Run registry value is non-empty (considered active).
+pub fn is_autostart_registry_value_valid(raw_value: &str) -> bool {
+    !raw_value.trim().is_empty()
+}
+
+/// Pure helper filtering out known browser/shell window classes before checking PoE2 title identity.
+pub fn is_poe2_candidate_window(class_name: &str, title: &str) -> bool {
+    if class_name.eq_ignore_ascii_case("POEWindowClass") {
+        return true;
+    }
+    const IGNORED_SHELL_CLASSES: &[&str] = &[
+        "Chrome_WidgetWin_1",
+        "Chrome_WidgetWin_0",
+        "MozillaWindowClass",
+        "CabinetWClass",
+        "ExploreWClass",
+        "ApplicationFrameWindow",
+        "ConsoleWindowClass",
+        "CASCADIA_HOSTING_WINDOW_CLASS",
+    ];
+    if IGNORED_SHELL_CLASSES
+        .iter()
+        .any(|ignored| class_name.eq_ignore_ascii_case(ignored))
+    {
+        return false;
+    }
+    is_poe2_window_identity(class_name, title)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LifecycleActions {
+    pub register_hotkey: bool,
+    pub unregister_hotkey: bool,
+    pub hide_overlay: bool,
+    pub emit_running: Option<bool>,
+    pub tray_tooltip: Option<&'static str>,
+    pub tray_status_label: Option<&'static str>,
+}
+
+/// Pure state machine driving standby/active transitions based on PoE2 presence.
+/// Guarantees zero duplicate `Alt+E` registrations/unregistrations across repeated polls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Poe2LifecycleMachine {
+    pub poe2_running: bool,
+    pub hotkey_registered: bool,
+    pub initialized: bool,
+}
+
+impl Default for Poe2LifecycleMachine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Poe2LifecycleMachine {
+    pub const fn new() -> Self {
+        Self {
+            poe2_running: false,
+            hotkey_registered: false,
+            initialized: false,
+        }
+    }
+
+    pub fn set_hotkey_registered(&mut self, registered: bool) {
+        self.hotkey_registered = registered;
+    }
+
+    pub fn step(
+        &mut self,
+        detected_running: bool,
+        is_onboarding: bool,
+        is_manual_open: bool,
+        is_overlay_visible: bool,
+    ) -> LifecycleActions {
+        let mut actions = LifecycleActions::default();
+
+        if !self.initialized {
+            self.initialized = true;
+            self.poe2_running = detected_running;
+            if detected_running {
+                actions.register_hotkey = !self.hotkey_registered;
+                actions.emit_running = Some(true);
+                actions.tray_tooltip = Some(TRAY_TOOLTIP_ACTIVE);
+                actions.tray_status_label = Some(TRAY_STATUS_ACTIVE);
+            } else {
+                actions.unregister_hotkey = self.hotkey_registered;
+                actions.hide_overlay = is_overlay_visible && !is_onboarding && !is_manual_open;
+                actions.emit_running = Some(false);
+                actions.tray_tooltip = Some(TRAY_TOOLTIP_STANDBY);
+                actions.tray_status_label = Some(TRAY_STATUS_STANDBY);
+            }
+            return actions;
+        }
+
+        if detected_running && !self.poe2_running {
+            self.poe2_running = true;
+            actions.register_hotkey = !self.hotkey_registered;
+            actions.emit_running = Some(true);
+            actions.tray_tooltip = Some(TRAY_TOOLTIP_ACTIVE);
+            actions.tray_status_label = Some(TRAY_STATUS_ACTIVE);
+        } else if !detected_running && self.poe2_running {
+            self.poe2_running = false;
+            actions.unregister_hotkey = self.hotkey_registered;
+            actions.hide_overlay = is_overlay_visible && !is_onboarding && !is_manual_open;
+            actions.emit_running = Some(false);
+            actions.tray_tooltip = Some(TRAY_TOOLTIP_STANDBY);
+            actions.tray_status_label = Some(TRAY_STATUS_STANDBY);
+        } else if !detected_running && is_overlay_visible && !is_onboarding && !is_manual_open {
+            actions.hide_overlay = true;
+        }
+
+        actions
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use super::*;
@@ -263,8 +407,8 @@ mod imp {
 
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{
-        CloseHandle, GetLastError, GlobalFree, ERROR_ACCESS_DENIED, HANDLE, HGLOBAL, HWND, POINT,
-        RECT,
+        CloseHandle, GetLastError, GlobalFree, BOOL, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND,
+        ERROR_SUCCESS, HANDLE, HGLOBAL, HWND, LPARAM, POINT, RECT,
     };
     use windows::Win32::Graphics::Dwm::{
         DwmFlush, DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
@@ -281,6 +425,11 @@ mod imp {
     };
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
     use windows::Win32::System::Ole::CF_UNICODETEXT;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
+        RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE,
+        REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
+    };
     use windows::Win32::System::Threading::{
         AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken,
         PROCESS_QUERY_LIMITED_INFORMATION,
@@ -291,9 +440,10 @@ mod imp {
         VK_E, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow,
-        GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-        IsWindowVisible, SetForegroundWindow, ShowWindow, SW_HIDE, SW_SHOWNA,
+        EnumWindows, FindWindowW, GetClassNameW, GetClientRect, GetCursorPos,
+        GetForegroundWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow,
+        ShowWindow, SW_HIDE, SW_SHOWNA,
     };
 
     const KEY_RELEASE_TIMEOUT_MS: u64 = 400;
@@ -309,6 +459,221 @@ mod imp {
                 unsafe {
                     let _ = CloseHandle(self.0);
                 }
+            }
+        }
+    }
+
+    struct OwnedRegKey(HKEY);
+
+    impl Drop for OwnedRegKey {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                unsafe {
+                    let _ = RegCloseKey(self.0);
+                }
+            }
+        }
+    }
+
+    unsafe extern "system" fn enum_poe2_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let class_name = get_window_class_name(hwnd);
+        if class_name.eq_ignore_ascii_case("POEWindowClass") {
+            let found = &mut *(lparam.0 as *mut bool);
+            *found = true;
+            return BOOL(0);
+        }
+        let title_len = GetWindowTextLengthW(hwnd);
+        if title_len <= 0 {
+            return BOOL(1);
+        }
+        let title = get_window_title(hwnd);
+        if is_poe2_candidate_window(&class_name, &title) {
+            let found = &mut *(lparam.0 as *mut bool);
+            *found = true;
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+
+    /// Lightweight check whether a Path of Exile 2 window currently exists (negligible CPU cost).
+    pub fn is_poe2_running() -> bool {
+        unsafe {
+            if let Ok(hwnd) = FindWindowW(w!("POEWindowClass"), PCWSTR::null()) {
+                if !hwnd.0.is_null() && IsWindow(hwnd).as_bool() {
+                    return true;
+                }
+            }
+            let mut found = false;
+            let _ = EnumWindows(
+                Some(enum_poe2_window_proc),
+                LPARAM(&mut found as *mut bool as isize),
+            );
+            found
+        }
+    }
+
+    pub fn get_autostart_enabled() -> Result<bool, String> {
+        let mut raw_key = HKEY::default();
+        let open_err = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+                0,
+                KEY_QUERY_VALUE,
+                &mut raw_key,
+            )
+        };
+        if open_err == ERROR_FILE_NOT_FOUND {
+            return Ok(false);
+        }
+        if open_err != ERROR_SUCCESS {
+            return Err(format!(
+                "Impossible de lire la clé de démarrage Windows (erreur {}).",
+                open_err.0
+            ));
+        }
+        let key = OwnedRegKey(raw_key);
+
+        let mut val_type = REG_VALUE_TYPE::default();
+        let mut byte_len = 0u32;
+        let size_err = unsafe {
+            RegQueryValueExW(
+                key.0,
+                w!("PoE2LocalPricecheck"),
+                None,
+                Some(&mut val_type),
+                None,
+                Some(&mut byte_len),
+            )
+        };
+        if size_err == ERROR_FILE_NOT_FOUND {
+            return Ok(false);
+        }
+        if size_err != ERROR_SUCCESS {
+            return Err(format!(
+                "Impossible de vérifier l'entrée de démarrage Windows (erreur {}).",
+                size_err.0
+            ));
+        }
+        if (val_type != REG_SZ && val_type != REG_EXPAND_SZ) || byte_len == 0 {
+            return Ok(false);
+        }
+
+        let u16_len = (byte_len as usize).div_ceil(size_of::<u16>());
+        let mut buf = vec![0u16; u16_len];
+        let mut read_len = (buf.len() * size_of::<u16>()) as u32;
+        let read_err = unsafe {
+            RegQueryValueExW(
+                key.0,
+                w!("PoE2LocalPricecheck"),
+                None,
+                Some(&mut val_type),
+                Some(buf.as_mut_ptr() as *mut u8),
+                Some(&mut read_len),
+            )
+        };
+        if read_err == ERROR_FILE_NOT_FOUND {
+            return Ok(false);
+        }
+        if read_err != ERROR_SUCCESS {
+            return Err(format!(
+                "Impossible de lire la valeur de démarrage Windows (erreur {}).",
+                read_err.0
+            ));
+        }
+
+        let chars_read = (read_len as usize) / size_of::<u16>();
+        let slice = &buf[..chars_read.min(buf.len())];
+        let nul_pos = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+        let value = String::from_utf16_lossy(&slice[..nul_pos]);
+        Ok(is_autostart_registry_value_valid(&value))
+    }
+
+    pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
+        if enabled {
+            let exe_path = std::env::current_exe().map_err(|e| {
+                format!("Impossible de localiser l'exécutable de l'application : {e}")
+            })?;
+            let command = format_autostart_command(&exe_path.to_string_lossy());
+            let wide: Vec<u16> = command.encode_utf16().chain(std::iter::once(0)).collect();
+            let byte_slice = unsafe {
+                std::slice::from_raw_parts(
+                    wide.as_ptr() as *const u8,
+                    wide.len() * size_of::<u16>(),
+                )
+            };
+
+            let mut raw_key = HKEY::default();
+            let create_err = unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+                    0,
+                    PCWSTR::null(),
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_SET_VALUE,
+                    None,
+                    &mut raw_key,
+                    None,
+                )
+            };
+            if create_err != ERROR_SUCCESS {
+                return Err(format!(
+                    "Impossible d'ouvrir la clé Run utilisateur Windows (erreur {}).",
+                    create_err.0
+                ));
+            }
+            let key = OwnedRegKey(raw_key);
+
+            let set_err = unsafe {
+                RegSetValueExW(
+                    key.0,
+                    w!("PoE2LocalPricecheck"),
+                    0,
+                    REG_SZ,
+                    Some(byte_slice),
+                )
+            };
+            if set_err != ERROR_SUCCESS {
+                return Err(format!(
+                    "Impossible d'écrire la valeur de démarrage Windows (erreur {}).",
+                    set_err.0
+                ));
+            }
+            Ok(())
+        } else {
+            let mut raw_key = HKEY::default();
+            let open_err = unsafe {
+                RegOpenKeyExW(
+                    HKEY_CURRENT_USER,
+                    w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+                    0,
+                    KEY_SET_VALUE,
+                    &mut raw_key,
+                )
+            };
+            if open_err == ERROR_FILE_NOT_FOUND {
+                return Ok(());
+            }
+            if open_err != ERROR_SUCCESS {
+                return Err(format!(
+                    "Impossible d'ouvrir la clé Run utilisateur Windows (erreur {}).",
+                    open_err.0
+                ));
+            }
+            let key = OwnedRegKey(raw_key);
+
+            let del_err = unsafe { RegDeleteValueW(key.0, w!("PoE2LocalPricecheck")) };
+            if del_err == ERROR_SUCCESS || del_err == ERROR_FILE_NOT_FOUND {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Impossible de supprimer l'entrée de démarrage Windows (erreur {}).",
+                    del_err.0
+                ))
             }
         }
     }
@@ -1072,12 +1437,25 @@ mod imp {
     pub fn disable_dwm_transitions(_hwnd_raw: isize) {}
 
     pub fn flush_dwm_twice() {}
+
+    pub fn is_poe2_running() -> bool {
+        false
+    }
+
+    pub fn get_autostart_enabled() -> Result<bool, String> {
+        Ok(false)
+    }
+
+    pub fn set_autostart_enabled(_enabled: bool) -> Result<(), String> {
+        Err("Le démarrage automatique Windows n'est supporté que sous Windows.".to_string())
+    }
 }
 
 pub use imp::{
     capture_item_text, check_elevation_mismatch, disable_dwm_transitions, find_poe2_window_info,
-    flush_dwm_twice, get_cursor_pos, get_foreground_poe_info, get_monitor_work_area,
-    hide_window_raw, is_window_visible_raw, read_clipboard_text, refocus_window, show_window_raw,
+    flush_dwm_twice, get_autostart_enabled, get_cursor_pos, get_foreground_poe_info,
+    get_monitor_work_area, hide_window_raw, is_poe2_running, is_window_visible_raw,
+    read_clipboard_text, refocus_window, set_autostart_enabled, show_window_raw,
     write_clipboard_text,
 };
 
@@ -1253,5 +1631,121 @@ mod tests {
         let (x, y) = compute_centered_position(520, 360, Some(monitor));
         assert_eq!(x, 1920 + (1920 - 520) / 2);
         assert_eq!(y, (1040 - 360) / 2);
+    }
+
+    #[test]
+    fn formats_autostart_registry_command_and_detects_cli_flag() {
+        assert_eq!(
+            format_autostart_command(r"C:\Program Files\PoE2 Pricecheck\PoE2 Pricecheck.exe"),
+            r#""C:\Program Files\PoE2 Pricecheck\PoE2 Pricecheck.exe" --autostart"#
+        );
+        assert_eq!(
+            format_autostart_command(r#"  "\\?\D:\Apps\PoE2 Pricecheck.exe"  "#),
+            r#""D:\Apps\PoE2 Pricecheck.exe" --autostart"#
+        );
+
+        assert!(has_autostart_arg(["PoE2 Pricecheck.exe", "--autostart"]));
+        assert!(!has_autostart_arg(["PoE2 Pricecheck.exe"]));
+        assert!(!has_autostart_arg(["PoE2 Pricecheck.exe", "--minimized"]));
+        assert!(is_autostart_registry_value_valid(
+            r#""C:\App\PoE2 Pricecheck.exe" --autostart"#
+        ));
+        assert!(!is_autostart_registry_value_valid("   "));
+    }
+
+    #[test]
+    fn candidate_window_filter_ignores_browsers_and_matches_game() {
+        assert!(is_poe2_candidate_window("POEWindowClass", "Path of Exile"));
+        assert!(is_poe2_candidate_window(
+            "SDL_app",
+            "Path of Exile 2 - DirectX 12"
+        ));
+        assert!(!is_poe2_candidate_window(
+            "Chrome_WidgetWin_1",
+            "Path of Exile 2 Trade - Google Chrome"
+        ));
+        assert!(!is_poe2_candidate_window(
+            "MozillaWindowClass",
+            "Path of Exile 2"
+        ));
+        assert!(!is_poe2_candidate_window("CabinetWClass", "Path of Exile 2"));
+    }
+
+    #[test]
+    fn lifecycle_state_machine_transitions_closed_open_closed_without_double_hotkey() {
+        let mut machine = Poe2LifecycleMachine::new();
+        let mut reg_calls = 0usize;
+        let mut unreg_calls = 0usize;
+
+        // 1. Initial boot with PoE2 closed -> standby, no hotkey registered
+        let a1 = machine.step(false, false, false, false);
+        assert!(!a1.register_hotkey);
+        assert!(!a1.unregister_hotkey);
+        assert!(!a1.hide_overlay);
+        assert_eq!(a1.emit_running, Some(false));
+        assert_eq!(a1.tray_tooltip, Some(TRAY_TOOLTIP_STANDBY));
+        assert_eq!(a1.tray_status_label, Some(TRAY_STATUS_STANDBY));
+
+        // Repeated closed poll -> no-op
+        let a1_repeat = machine.step(false, false, false, false);
+        assert_eq!(a1_repeat, LifecycleActions::default());
+
+        // 2. PoE2 opens -> registers Alt+E once, emits running: true
+        let a2 = machine.step(true, false, false, false);
+        assert!(a2.register_hotkey);
+        assert!(!a2.unregister_hotkey);
+        assert_eq!(a2.emit_running, Some(true));
+        assert_eq!(a2.tray_tooltip, Some(TRAY_TOOLTIP_ACTIVE));
+        assert_eq!(a2.tray_status_label, Some(TRAY_STATUS_ACTIVE));
+        if a2.register_hotkey {
+            reg_calls += 1;
+            machine.set_hotkey_registered(true);
+        }
+
+        // Repeated open polls -> no double registration, no duplicate events
+        let a2_repeat = machine.step(true, false, false, true);
+        assert_eq!(a2_repeat, LifecycleActions::default());
+        assert_eq!(reg_calls, 1);
+
+        // 3. PoE2 closes while overlay was visible -> unregisters Alt+E, hides overlay
+        let a3 = machine.step(false, false, false, true);
+        assert!(!a3.register_hotkey);
+        assert!(a3.unregister_hotkey);
+        assert!(a3.hide_overlay);
+        assert_eq!(a3.emit_running, Some(false));
+        assert_eq!(a3.tray_tooltip, Some(TRAY_TOOLTIP_STANDBY));
+        assert_eq!(a3.tray_status_label, Some(TRAY_STATUS_STANDBY));
+        if a3.unregister_hotkey {
+            unreg_calls += 1;
+            machine.set_hotkey_registered(false);
+        }
+
+        assert_eq!(reg_calls, 1);
+        assert_eq!(unreg_calls, 1);
+
+        // Repeated closed poll -> no double unregister
+        let a3_repeat = machine.step(false, false, false, false);
+        assert_eq!(a3_repeat, LifecycleActions::default());
+        assert_eq!(unreg_calls, 1);
+    }
+
+    #[test]
+    fn lifecycle_standby_preserves_manual_or_onboarding_open_overlay() {
+        let mut machine = Poe2LifecycleMachine::new();
+        let _ = machine.step(true, false, false, false);
+        machine.set_hotkey_registered(true);
+
+        // PoE2 closes while user has Onboarding open -> must NOT hide
+        let a_onboarding = machine.step(false, true, false, true);
+        assert!(a_onboarding.unregister_hotkey);
+        assert!(!a_onboarding.hide_overlay);
+
+        // PoE2 stays closed while user opened Settings/Overlay from tray -> must NOT hide
+        let a_manual = machine.step(false, false, true, true);
+        assert!(!a_manual.hide_overlay);
+
+        // Once manual/onboarding flags clear while PoE2 is closed and window still visible -> hides
+        let a_clear = machine.step(false, false, false, true);
+        assert!(a_clear.hide_overlay);
     }
 }

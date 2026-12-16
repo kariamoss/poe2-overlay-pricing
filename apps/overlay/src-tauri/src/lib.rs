@@ -26,9 +26,12 @@ pub struct OverlayState {
     pub last_poe_hwnd: Mutex<Option<isize>>,
     pub pending_well_scan: Mutex<Option<well_of_souls::PendingWellScan>>,
     pub active_well_panel_rect: Mutex<Option<win32::WindowRect>>,
+    pub lifecycle_machine: Mutex<win32::Poe2LifecycleMachine>,
+    pub started_with_autostart: bool,
     pub is_capturing: AtomicBool,
     pub is_pinned: AtomicBool,
     pub is_onboarding: AtomicBool,
+    pub is_manual_open: AtomicBool,
     pub suppress_next_focus_refocus: AtomicBool,
 }
 
@@ -39,9 +42,12 @@ impl Default for OverlayState {
             last_poe_hwnd: Mutex::new(None),
             pending_well_scan: Mutex::new(None),
             active_well_panel_rect: Mutex::new(None),
+            lifecycle_machine: Mutex::new(win32::Poe2LifecycleMachine::new()),
+            started_with_autostart: win32::has_autostart_arg(std::env::args()),
             is_capturing: AtomicBool::new(false),
             is_pinned: AtomicBool::new(false),
             is_onboarding: AtomicBool::new(false),
+            is_manual_open: AtomicBool::new(false),
             suppress_next_focus_refocus: AtomicBool::new(false),
         }
     }
@@ -53,6 +59,19 @@ pub struct ItemCapturedEvent {
     pub source: String,
     pub capture: win32::CaptureItemResult,
     pub elevation: win32::ElevationStatus,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Poe2LifecycleEvent {
+    pub running: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupContext {
+    pub started_with_autostart: bool,
+    pub poe2_running: bool,
 }
 
 fn show_overlay_near(
@@ -131,6 +150,7 @@ fn hide_overlay_internal(app: &AppHandle, explicit_hwnd: Option<isize>, allow_re
     }
 
     let state = app.state::<OverlayState>();
+    state.is_manual_open.store(false, Ordering::SeqCst);
     if let Ok(mut guard) = state.active_well_panel_rect.lock() {
         *guard = None;
     }
@@ -156,9 +176,9 @@ fn hide_overlay_internal(app: &AppHandle, explicit_hwnd: Option<isize>, allow_re
 }
 
 fn trigger_tray_clipboard_test(app: &AppHandle) {
-    app.state::<OverlayState>()
-        .is_onboarding
-        .store(false, Ordering::SeqCst);
+    let state = app.state::<OverlayState>();
+    state.is_onboarding.store(false, Ordering::SeqCst);
+    state.is_manual_open.store(true, Ordering::SeqCst);
     let (cursor_x, cursor_y) = win32::get_cursor_pos();
     let elevation = win32::check_elevation_mismatch();
     let capture = match win32::read_clipboard_text() {
@@ -237,14 +257,14 @@ fn set_onboarding_active(state: State<'_, OverlayState>, active: bool) {
     state.is_onboarding.store(active, Ordering::SeqCst);
 }
 
-#[tauri::command]
-fn show_onboarding_centered(app: AppHandle) {
+fn show_centered_window(app: &AppHandle, onboarding: bool, manual_open: bool) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
 
     let state = app.state::<OverlayState>();
-    state.is_onboarding.store(true, Ordering::SeqCst);
+    state.is_onboarding.store(onboarding, Ordering::SeqCst);
+    state.is_manual_open.store(manual_open, Ordering::SeqCst);
     if let Ok(mut guard) = state.last_shown_at.lock() {
         *guard = Some(Instant::now());
     }
@@ -266,6 +286,92 @@ fn show_onboarding_centered(app: AppHandle) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+}
+
+#[tauri::command]
+fn show_onboarding_centered(app: AppHandle) {
+    show_centered_window(&app, true, true);
+}
+
+#[tauri::command]
+fn get_autostart_enabled() -> Result<bool, String> {
+    win32::get_autostart_enabled()
+}
+
+#[tauri::command]
+fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
+    win32::set_autostart_enabled(enabled)
+}
+
+#[tauri::command]
+fn get_startup_context(state: State<'_, OverlayState>) -> StartupContext {
+    StartupContext {
+        started_with_autostart: state.started_with_autostart,
+        poe2_running: win32::is_poe2_running(),
+    }
+}
+
+fn apply_lifecycle_tick(
+    app: &AppHandle,
+    status_item: &MenuItem<tauri::Wry>,
+    tray: &tauri::tray::TrayIcon<tauri::Wry>,
+    alt_e_shortcut: Shortcut,
+    detected_running: bool,
+) {
+    let state = app.state::<OverlayState>();
+    let is_onboarding = state.is_onboarding.load(Ordering::SeqCst);
+    let is_manual_open = state.is_manual_open.load(Ordering::SeqCst);
+    let is_overlay_visible = app
+        .get_webview_window("main")
+        .is_some_and(|w| w.is_visible().unwrap_or(false));
+
+    let actions = {
+        let Ok(mut machine) = state.lifecycle_machine.lock() else {
+            return;
+        };
+        machine.step(
+            detected_running,
+            is_onboarding,
+            is_manual_open,
+            is_overlay_visible,
+        )
+    };
+
+    if actions.register_hotkey {
+        match app.global_shortcut().register(alt_e_shortcut) {
+            Ok(()) => {
+                if let Ok(mut machine) = state.lifecycle_machine.lock() {
+                    machine.set_hotkey_registered(true);
+                }
+            }
+            Err(err) => {
+                eprintln!("Warning: unable to register Alt+E global shortcut: {err}");
+            }
+        }
+    }
+
+    if actions.unregister_hotkey {
+        if let Err(err) = app.global_shortcut().unregister(alt_e_shortcut) {
+            eprintln!("Warning: unable to unregister Alt+E global shortcut: {err}");
+        }
+        if let Ok(mut machine) = state.lifecycle_machine.lock() {
+            machine.set_hotkey_registered(false);
+        }
+    }
+
+    if actions.hide_overlay {
+        hide_overlay_internal(app, None, false);
+    }
+
+    if let Some(label) = actions.tray_status_label {
+        let _ = status_item.set_text(label);
+    }
+    if let Some(tooltip) = actions.tray_tooltip {
+        let _ = tray.set_tooltip(Some(tooltip));
+    }
+    if let Some(running) = actions.emit_running {
+        let _ = app.emit("poe2-lifecycle", Poe2LifecycleEvent { running });
+    }
 }
 
 #[tauri::command]
@@ -881,10 +987,9 @@ pub fn run() {
                                 }
                             }
 
-                            app_handle
-                                .state::<OverlayState>()
-                                .is_onboarding
-                                .store(false, Ordering::SeqCst);
+                            let state_ref = app_handle.state::<OverlayState>();
+                            state_ref.is_onboarding.store(false, Ordering::SeqCst);
+                            state_ref.is_manual_open.store(false, Ordering::SeqCst);
 
                             if let Some(well_rect) = detected_well_rect {
                                 show_overlay_for_well(
@@ -933,6 +1038,9 @@ pub fn run() {
             set_pinned,
             set_onboarding_active,
             show_onboarding_centered,
+            get_autostart_enabled,
+            set_autostart_enabled,
+            get_startup_context,
             hide_to_tray,
             resize_overlay_height,
             hide_and_refocus_game,
@@ -990,16 +1098,38 @@ pub fn run() {
                 }
             }
 
-            // Register global Alt+E hotkey
-            if let Err(err) = app.global_shortcut().register(alt_e_shortcut) {
-                eprintln!("Warning: unable to register Alt+E global shortcut: {err}");
-            }
-
             // Build System Tray menu
+            let initial_poe2_running = win32::is_poe2_running();
+            let initial_status_text = if initial_poe2_running {
+                win32::TRAY_STATUS_ACTIVE
+            } else {
+                win32::TRAY_STATUS_STANDBY
+            };
+            let initial_tooltip = if initial_poe2_running {
+                win32::TRAY_TOOLTIP_ACTIVE
+            } else {
+                win32::TRAY_TOOLTIP_STANDBY
+            };
+
+            let status_item = MenuItem::with_id(
+                app,
+                "tray_poe2_status",
+                initial_status_text,
+                false,
+                None::<&str>,
+            )?;
+            let status_sep = PredefinedMenuItem::separator(app)?;
             let test_item = MenuItem::with_id(
                 app,
                 "tray_test_clipboard",
                 "Afficher / Tester le presse-papiers",
+                true,
+                None::<&str>,
+            )?;
+            let settings_item = MenuItem::with_id(
+                app,
+                "tray_open_settings",
+                "Réglages",
                 true,
                 None::<&str>,
             )?;
@@ -1012,17 +1142,35 @@ pub fn run() {
             )?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "tray_quit", "Quitter", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&test_item, &sync_item, &sep, &quit_item])?;
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &status_item,
+                    &status_sep,
+                    &test_item,
+                    &settings_item,
+                    &sync_item,
+                    &sep,
+                    &quit_item,
+                ],
+            )?;
 
             let mut tray_builder = TrayIconBuilder::with_id("poe2-overlay-tray")
                 .menu(&menu)
-                .tooltip("PoE2 Local Pricecheck (Alt+E en jeu)")
+                .tooltip(initial_tooltip)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "tray_test_clipboard" => {
                         let app_handle = app.clone();
                         std::thread::spawn(move || {
                             trigger_tray_clipboard_test(&app_handle);
+                        });
+                    }
+                    "tray_open_settings" => {
+                        let app_handle = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            show_centered_window(&app_handle, false, true);
+                            let _ = app_handle.emit("tray-open-settings", ());
                         });
                     }
                     "tray_sync_caches" => {
@@ -1051,7 +1199,42 @@ pub fn run() {
                 tray_builder = tray_builder.icon(icon);
             }
 
-            let _tray = tray_builder.build(app)?;
+            let tray = tray_builder.build(app)?;
+
+            // Apply initial standby/active state (registers Alt+E only if PoE2 is running)
+            apply_lifecycle_tick(
+                app.handle(),
+                &status_item,
+                &tray,
+                alt_e_shortcut,
+                initial_poe2_running,
+            );
+
+            // Lightweight 5s background polling loop for PoE2 presence -> standby/active transitions
+            let poll_app = app.handle().clone();
+            let poll_status_item = status_item.clone();
+            let poll_tray = tray.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                let detected_running = win32::is_poe2_running();
+                let app_for_main = poll_app.clone();
+                let status_for_main = poll_status_item.clone();
+                let tray_for_main = poll_tray.clone();
+                if poll_app
+                    .run_on_main_thread(move || {
+                        apply_lifecycle_tick(
+                            &app_for_main,
+                            &status_for_main,
+                            &tray_for_main,
+                            alt_e_shortcut,
+                            detected_running,
+                        );
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            });
 
             Ok(())
         })
